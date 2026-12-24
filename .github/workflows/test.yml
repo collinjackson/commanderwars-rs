@@ -1,0 +1,60 @@
+# Tests the port, then plays each module against libaw-arena's example bots from both seats and
+# verifies every game.
+name: test
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  play:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test and build the bot
+        run: |
+          rustup toolchain install
+          cargo test --release --locked
+          ./build.sh
+      - uses: actions/checkout@v4
+        with:
+          repository: collinjackson/libaw-arena
+          path: arena
+      - name: Build the referee and the example bots
+        working-directory: arena
+        run: |
+          rustup toolchain install
+          cargo build --release --locked
+          python3 scripts/build_registry.py --only random,greedy,baseline,hinted
+      - name: Play
+        working-directory: arena
+        run: |
+          mkdir -p out
+          for BOT in ../target/wasm32-unknown-unknown/release/*.wasm; do
+            B=$(basename "$BOT" .wasm)
+            for o in random greedy baseline hinted; do
+              ./target/release/arena play --map maps/skirmish.json --seed 1 --bot "$B=$BOT" --bot "$o=bots/out/$o.wasm" --out "out/$B-$o-first.json"
+              ./target/release/arena play --map maps/skirmish.json --seed 2 --bot "$o=bots/out/$o.wasm" --bot "$B=$BOT" --out "out/$B-$o-second.json"
+            done
+          done
+          for f in out/*.json; do ./target/release/arena verify "$f"; done
+          python3 - <<'PY'
+          import glob, json, sys
+          bad = 0
+          for f in sorted(glob.glob("out/*.json")):
+              g = json.load(open(f))
+              mine = f.split("/")[-1].split("-")[0]
+              seat = [b["seat"] for b in g["bots"] if b["name"] == mine][0]
+              s = g["strikes"].get(str(seat), 0)
+              fuel = max((m.get("fuel", 0) for m in g["moves"] if m["seat"] == seat), default=0)
+              print(f, json.dumps(g["result"]), "strikes", s, "max fuel", fuel)
+              bad += s
+          sys.exit(1 if bad else 0)
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: games
+          path: arena/out/

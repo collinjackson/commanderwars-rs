@@ -1,0 +1,22 @@
+[package]
+name = "commanderwars-normal"
+version = "0.1.0"
+edition = "2021"
+license = "LGPL-3.0-only"
+publish = false
+description = "Commander Wars' Normal AI (by Robosturm) with its standard production, as a libaw-arena bot."
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+commanderwars-core = { path = "../../core" }
+libaw = { workspace = true }
+postcard = { version = "1", default-features = false, features = ["alloc"] }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+# The arena's Rust SDK, pinned to a commit so the module rebuilds the same.
+arena-bot = { git = "https://github.com/collinjackson/libaw-arena", rev = "c783c679e9a09bd6b98c96c382a63f67726c3787" }
+
+[dev-dependencies]
+serde_json = "1"

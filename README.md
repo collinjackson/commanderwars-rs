@@ -1,0 +1,131 @@
+# commanderwars-rs
+
+AIs from [Commander Wars](https://github.com/Robosturm/Commander_Wars), a moddable Advance Wars
+clone by Robosturm (LGPL-3.0), ported to Rust as
+[libaw-arena](https://github.com/collinjackson/libaw-arena) bots. Each AI is its own crate under
+`bots/` and builds its own WebAssembly module. What several AIs share (upstream's `CoreAI` helpers,
+the influence map, the production system and the CO hooks) lives in `core/`. Everything is ported
+from upstream commit
+[`3205ace`](https://github.com/Robosturm/Commander_Wars/tree/3205ace6b8e20e4c30c73de89b5a3d6ecb640b2c),
+with fixes by TheMasterCreed, fork branch
+[`feature/coordinated-ai-clean`](https://github.com/TheMasterCreed/Commander_Wars/tree/feature/coordinated-ai-clean)
+(LGPL-3.0).
+
+These are ports running on [libaw](https://github.com/collinjackson/libaw)'s engine, not upstream's
+code. Their results say nothing about how the originals play in Commander Wars. libaw's AWBW rules
+are the only rules source: damage, luck, terrain, movement costs, CO powers and prices all come from
+libaw, and Commander Wars' own engine and unit scripts aren't used. Each bot reads the arena's `VIEW`
+answer, as libaw-arena's `bots/baseline` does. libaw is pinned in `Cargo.toml` to the commit
+libaw-arena's referee is built with.
+
+| AI | Crate | Module | Upstream |
+|---|---|---|---|
+| Normal, standard production | `bots/normal` | `commanderwars_normal.wasm` | `ai/normalai.cpp`, `ai/coreai*.cpp`, `ai/capturebuildingselector.cpp`, `ai/transporterselector.cpp`, `ai/influencefrontmap.cpp`, `ai/productionSystem/simpleproductionsystem.cpp`, `resources/aidata/normal/` |
+
+Not ported yet: the Counterpoint production behavior (by TheMasterCreed), the Normal AI's Offensive
+and Defensive weight sets, Very Easy, and the unfinished Heavy AI.
+
+## Normal
+
+**The Normal AI, adapted from Commander Wars by Robosturm (LGPL-3.0)**, with fixes by
+TheMasterCreed. It uses heuristics and no search. On each decision it runs upstream's steps in
+order and takes the first action one of them finds:
+
+1. a CO power, if the CO's start-of-day rule says so (`cos/co_*.js`'s `getAiUsePower`);
+2. captures (`CaptureBuildingSelector`), joins of damaged capturers, support moves, attacks scored
+   by funds damage and the influence map, repairs and refills by transports;
+3. moves toward targets by upstream's targeted pathfinding, loading of units with nothing to do,
+   transport moves and unloads, and moving off factories;
+4. builds by `SimpleProductionSystem` with the Normal AI's `COREAI` army distribution;
+5. the same steps again with the transport system in use and far enemies left out;
+6. a CO power by the end-of-day rule, else end the turn.
+
+The weights are upstream's `resources/aidata/normal/normal.ini`, copied unchanged into
+`core/data/normal.ini` (Robosturm, LGPL-3.0); keys the file doesn't set take upstream's defaults
+from `normalai.cpp`.
+
+### Departures from upstream
+
+- **Stateless decisions.** An arena bot keeps nothing between decisions, so each one is the same as
+  upstream's AI started anew before that action: every step looks at every unit that hasn't moved.
+  Production state upstream keeps is rebuilt from the board:
+  - opening infantry: built while I have fewer than 6 units (upstream orders 6 and counts them down);
+  - units built this turn: my moved units standing on my factories;
+  - naval and air battles: recomputed each call from the map's islands and factories;
+  - transporters: no "at most every 3 days" gap, since the last order day is unknown.
+- **Order and chance.** Upstream shuffles some lists (`randomize`) and rolls `GlobalUtils::randInt`
+  for production; here the order is fixed (units row by row, as `GameMap::getSpUnits` gives them)
+  and the rolls come from a small generator seeded by the position, so the same view always gives
+  the same pick.
+- **AWBW's rules through libaw.** Damage estimates use libaw's damage with average luck (the mean
+  of its lowest and highest roll) in place of Commander Wars' formulas. Only AWBW's units exist:
+  `COREAI`'s groups drop Commander Wars units AWBW lacks (Sniper, Motorbike, Duster and others).
+  AWBW has no buildings that fire, so building damage and silo use are left out, as are terrain
+  attacks (Pipe Seams) and fog scouting.
+- **Pathfinding.** Upstream's targeted pathfinding is A* over its cost map; this port uses
+  Dijkstra with the same costs, the same fuel budget and the same penalty for occupied tiles.
+  Moves use libaw's own path to the chosen tile.
+- **Transports.** Upstream's capture-transporter selection and its nearest-unload fallback are
+  skipped; unload targets are simplified to the enemies, buildings and capture targets upstream
+  reads.
+- **Influence map.** Built once per decision and not rebuilt after the first `moveUnits` pass.
+- **CO hooks.** `getCoGroupModifier` averages the CO's unit bonus over AWBW's units only. The power
+  surplus comes from libaw's power meter in stars. Piperunner and Carrier count as indirect units.
+- **TheMasterCreed's fixes**, from fork branch `feature/coordinated-ai-clean`:
+  - `70e4aa9975`: the influence ratio (`InfluenceContest::getRatio`), which upstream computes by
+    dividing by my influence even where it is zero; applied.
+  - `15c848886a`: the fast damage estimate counts the defender's base damage in the counter slot;
+    applied, also in support damage.
+  - `28aa72a36d`: counter damage is memoized only when no damage was taken, and the damage taken
+    is passed through to the counter; applied.
+  - `842f22a5fb`: unload candidates are chosen from the transport's cargo correctly; applied.
+  - `2225500908`: a cap on building threat; moot, since AWBW has no buildings that fire.
+  - `d554dae3a6`: far-away capture reservations scoped to the day; moot, since nothing carries
+    over between decisions.
+  - `79cfde7ef9`: weapon-slot rejection; not needed, since libaw picks the weapon.
+
+  Nothing from that branch's coordinator is ported.
+
+## Results
+
+Measured 2026-12-24 in libaw-arena's referee, 30 days, no fog, on five two-player AWBW maps, each
+pair playing once from each seat (50 games for each bot):
+
+| Bot | Won | Drawn | Lost |
+|---|---|---|---|
+| JakeMan ([defendpeace-rs](https://github.com/collinjackson/defendpeace-rs)) | 47 | 1 | 2 |
+| **Commander Wars Normal** | 39 | 3 | 8 |
+| awbw-sim-greedy | 28 | 4 | 18 |
+| Example Greedy | 10 | 10 | 30 |
+| hinted | 3 | 11 | 36 |
+| baseline | 4 | 9 | 37 |
+
+Against each: Example Greedy 10-0-0, awbw-sim-greedy 8-2-0, hinted 10-0-0, baseline 10-0-0,
+JakeMan 1-1-8. Fuel: at most 685M of the 2,000M limit per action (median 75M), on a 25×22 map.
+
+Compared with the original Normal AI (standard production) on 120 positions from these maps, the
+port picks the same action (unit, destination, action and target) on 97 and the same unit and
+action kind on 111. Eight of the differences are builds: started anew on a position, the original
+always has its six opening infantry still to build, while the port stops at six units.
+
+## Build and test
+
+    ./build.sh                  # every bot's module, reproducibly; prints each sha256
+    cargo test --release        # whole games on libaw: every pick legal, same view gives the same pick
+
+`core/testdata/skirmish.json` is libaw-arena's skirmish map. CI (`.github/workflows/test.yml`) also
+plays each module against libaw-arena's example bots in the referee and verifies every game.
+Releases: push a tag `vN`. The release attaches every bot's module, and its notes carry each module's
+`bots.json` entry.
+
+## License
+
+LGPL-3.0-only, as upstream. [LICENSE](LICENSE) is the GNU Lesser General Public License version 3;
+it builds on the GNU General Public License version 3, in [COPYING](COPYING).
+
+The AI logic in `bots/` and `core/` is adapted from Commander Wars at commit
+[`3205ace`](https://github.com/Robosturm/Commander_Wars/tree/3205ace6b8e20e4c30c73de89b5a3d6ecb640b2c),
+copyright Robosturm and the Commander Wars contributors, with fixes by TheMasterCreed (fork branch
+`feature/coordinated-ai-clean`). `core/data/normal.ini` is upstream's file, unchanged. The rest is
+copyright 2026 the commanderwars-rs contributors. Nothing from Commander Wars' art, sound, maps or
+other non-code assets is used.

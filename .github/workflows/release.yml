@@ -1,0 +1,34 @@
+# On a tag (git tag v1 && git push origin v1): build every bot, attach each module to a release,
+# and put each module's bots.json entry in the release notes, ready to paste into a pull request
+# to https://github.com/collinjackson/libaw-arena.
+name: release
+on:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: write
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install
+      - run: ./build.sh
+      - name: Release with the modules and their entries
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          { echo "Entries for bots.json:"; echo; echo '```json'; } > notes.md
+          FILES=""
+          for f in target/wasm32-unknown-unknown/release/*.wasm; do
+            NAME=$(basename "$f" .wasm | tr 'A-Z_' 'a-z-')
+            cp "$f" "$NAME.wasm"
+            SHA=$(sha256sum "$NAME.wasm" | cut -d' ' -f1)
+            URL="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/$TAG/$NAME.wasm"
+            jq -n --arg n "$NAME" --arg r "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" --arg c "$GITHUB_SHA" --arg w "$URL" --arg s "$SHA" \
+              '{name: $n, repo: $r, commit: $c, wasm: $w, sha256: $s}' >> notes.md
+            FILES="$FILES $NAME.wasm"
+          done
+          echo '```' >> notes.md
+          gh release create "$TAG" $FILES --notes-file notes.md
