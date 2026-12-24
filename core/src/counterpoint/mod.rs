@@ -11,18 +11,26 @@
 //! build lists, plans, discovery, the roster, rejection, enrichment), [`snapshots`] (probes,
 //! damage profiles, unit snapshots, phantom threats), [`context`] (the planning context, islands,
 //! the ferry context, transport admission, capture targets), [`budget`] (floors, saving, the phase
-//! allocation, borrowing). Upstream function names are kept in
+//! allocation, borrowing), [`select`] (scoring, ordering, selection, the phase preparation and
+//! the build scan). [`choose`] is the entry point. Upstream function names are kept in
 //! snake case and named in each doc comment.
 
 pub mod budget;
 pub mod combat;
 pub mod context;
 pub mod plans;
+pub mod select;
 pub mod snapshots;
 pub mod tunables;
 pub mod types;
 
 pub use tunables::Tunables;
+
+use crate::board::{on_map, IslandMaps};
+use alloc::vec::Vec;
+use libaw::actions::{is_legal, Action, Pos};
+use libaw::data::UnitType;
+use libaw::{PlayerId, State, Unit};
 
 // Upstream's compiled constants that the tunables file does not set (the `X_DEFAULT` fallbacks
 // are not repeated: they equal the file's values, see `tunables`).
@@ -82,9 +90,41 @@ pub fn js_round(value: f64) -> f64 {
     if value - r >= 0.5 { r + 1.0 } else { r }
 }
 
+/// Counterpoint's build for `me`, the player to move, as the Normal AI's `buildUnits` asks for
+/// it: the first build `buildUnitSimpleProductionSystem` would execute after the day's
+/// `prepareProduction` and `onNewBuildQueue`, or `None` (upstream's `false`: no build).
+/// `pruned_enemies` is the enemy list after `pruneEnemies` (it orders the factories,
+/// `sortClosestToEnemy`), `all_enemies` every enemy unit the view shows (`getEnemyUnits`) and
+/// `enemy_buildings` the Normal AI's enemy and neutral buildings of the current pass. The
+/// special phase reads every enemy and neutral building (`getSpEnemyBuildings`).
+pub fn choose(s: &State, me: PlayerId, pruned_enemies: &[&Unit], all_enemies: &[&Unit], enemy_buildings: &[Pos], islands: &mut IslandMaps) -> Option<(Pos, UnitType)> {
+    let t = Tunables::default();
+    let row = |v: &mut Vec<Pos>| v.sort_by_key(|p| (p.1, p.0));
+    let mut units: Vec<&Unit> = on_map(s).filter(|u| u.owner == me).collect();
+    units.sort_by_key(|u| (u.y, u.x));
+    let mut enemies: Vec<&Unit> = all_enemies.to_vec();
+    enemies.sort_by_key(|u| (u.y, u.x));
+    // `getSpBuildings`, row by row (upstream then shuffles it; see the README).
+    let mut special_buildings: Vec<Pos> = s.buildings.iter().filter(|(_, b)| b.owner == Some(me)).map(|(&p, _)| p).collect();
+    row(&mut special_buildings);
+    // `sortClosestToEnemy`, from the same order as the standard production system's.
+    let mut buildings: Vec<Pos> = s.buildings.iter().filter(|(_, b)| b.owner == Some(me)).map(|(&p, _)| p).collect();
+    buildings.sort_by_key(|&p| pruned_enemies.iter().map(|e| libaw::rules::dist(p, (e.x, e.y))).min().unwrap_or(u32::MAX));
+    let mut all_enemy_buildings: Vec<Pos> = s.buildings.iter().filter(|(_, b)| b.owner.is_none_or(|o| !s.allied(o, me))).map(|(&p, _)| p).collect();
+    row(&mut all_enemy_buildings);
+    let special = select::PhaseInputs { s, me, buildings: &special_buildings, units: &units, enemy_units: &enemies, enemy_buildings: &all_enemy_buildings };
+    let ordinary = select::PhaseInputs { s, me, buildings: &buildings, units: &units, enemy_units: &enemies, enemy_buildings };
+    // `executeCounterpointBuild`: the build must be legal for libaw (`is_legal` answers as
+    // `legal_actions(s).contains` does).
+    let mut execute = |at: Pos, kind: UnitType, _cost: i64| is_legal(s, &Action::Build { at, kind });
+    select::decide(&t, &special, &ordinary, islands, plans::PlannerRng::from_state(s), &mut execute).build
+}
+
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
 mod tests_b;
 #[cfg(test)]
 mod tests_c1;
+#[cfg(test)]
+mod tests_c2;

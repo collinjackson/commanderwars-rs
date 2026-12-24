@@ -139,6 +139,38 @@ pub const CONSTRUCTION_ORDER: [U; 25] = [
     U::BlackBoat, U::Lander, U::Cruiser, U::Sub, U::Battleship, U::Carrier,
 ];
 
+/// The Commander Wars unit id (`Unit::getUnitID`) of an AWBW unit, for the places upstream
+/// compares id strings.
+pub fn cw_id(kind: U) -> &'static str {
+    match kind {
+        U::Infantry => "INFANTRY",
+        U::Mech => "MECH",
+        U::Recon => "RECON",
+        U::APC => "APC",
+        U::Artillery => "ARTILLERY",
+        U::Tank => "LIGHT_TANK",
+        U::AntiAir => "FLAK",
+        U::MdTank => "HEAVY_TANK",
+        U::Neotank => "NEOTANK",
+        U::Missile => "MISSILE",
+        U::Rocket => "ROCKETTHROWER",
+        U::MegaTank => "MEGATANK",
+        U::Piperunner => "PIPERUNNER",
+        U::TCopter => "T_HELI",
+        U::BCopter => "K_HELI",
+        U::Bomber => "BOMBER",
+        U::Fighter => "FIGHTER",
+        U::Stealth => "STEALTHBOMBER",
+        U::BlackBomb => "BLACK_BOMB",
+        U::BlackBoat => "BLACK_BOAT",
+        U::Lander => "LANDER",
+        U::Cruiser => "CRUISER",
+        U::Sub => "SUBMARINE",
+        U::Battleship => "BATTLESHIP",
+        U::Carrier => "AIRCRAFTCARRIER",
+    }
+}
+
 fn construction_rank(kind: U) -> usize {
     CONSTRUCTION_ORDER.iter().position(|&k| k == kind).unwrap_or(CONSTRUCTION_ORDER.len())
 }

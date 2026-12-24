@@ -36,7 +36,7 @@ fn js_domain(d: Domain) -> &'static str {
     }
 }
 
-fn skirmish_day1() -> State {
+pub(super) fn skirmish_day1() -> State {
     let text = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/testdata/skirmish.json")).unwrap();
     let v: Value = serde_json::from_str(&text).unwrap();
     let mut s = libaw::awbw::state_from(&v);
@@ -47,7 +47,7 @@ fn skirmish_day1() -> State {
 /// The skirmish map cut in two by a sea column at x = 7, with an Orange Star port and airport on
 /// the west half and a Blue Moon port on the east half; Grit (indirect range) against Colin
 /// (cheap units).
-fn split_day1() -> State {
+pub(super) fn split_day1() -> State {
     let mut s = skirmish_day1();
     let w = s.width as usize;
     for y in 0..s.height {
