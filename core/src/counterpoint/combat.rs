@@ -376,17 +376,20 @@ pub fn coverage_profile_limit(t: &Tunables) -> usize {
 
 /// `_compactOffenseProfile(evaluation, threatIndexes)` (TheMasterCreed's f8855346): each threat
 /// the candidate scores against with its contribution (at most `PLANNER_VALUE_MAX`), strongest
-/// first (then by index, a real threat before a phantom), the `_coverageProfileLimit` first.
+/// first (then by index), the `_coverageProfileLimit` first of the real threats followed by as
+/// many of the phantoms (kept apart since TheMasterCreed's 52760f83).
 pub fn compact_offense_profile(t: &Tunables, evaluation: &StaticEvaluation, threat_indexes: &BTreeMap<UnitType, usize>) -> Vec<OffenseEntry> {
-    let mut profile: Vec<OffenseEntry> = Vec::new();
+    let mut real_profile: Vec<OffenseEntry> = Vec::new();
+    let mut phantom_profile: Vec<OffenseEntry> = Vec::new();
     for threat in &evaluation.threat_profile {
         let Some(&threat_index) = threat_indexes.get(&threat.id) else { continue };
         if !(threat.static_contribution > 0.0) {
             continue;
         }
-        profile.push(OffenseEntry { threat_index, phantom: threat.phantom, offensive_contribution: PLANNER_VALUE_MAX.min(threat.static_contribution) });
+        let entry = OffenseEntry { threat_index, phantom: threat.phantom, offensive_contribution: PLANNER_VALUE_MAX.min(threat.static_contribution) };
+        if entry.phantom { phantom_profile.push(entry) } else { real_profile.push(entry) }
     }
-    profile.sort_by(|l, r| {
+    let sort_profile = |l: &OffenseEntry, r: &OffenseEntry| {
         if l.offensive_contribution != r.offensive_contribution {
             return r.offensive_contribution.partial_cmp(&l.offensive_contribution).unwrap_or(core::cmp::Ordering::Equal);
         }
@@ -394,9 +397,14 @@ pub fn compact_offense_profile(t: &Tunables, evaluation: &StaticEvaluation, thre
             return l.threat_index.cmp(&r.threat_index);
         }
         l.phantom.cmp(&r.phantom)
-    });
-    profile.truncate(coverage_profile_limit(t));
-    profile
+    };
+    real_profile.sort_by(sort_profile);
+    phantom_profile.sort_by(sort_profile);
+    let limit = coverage_profile_limit(t);
+    real_profile.truncate(limit);
+    phantom_profile.truncate(limit);
+    real_profile.extend(phantom_profile);
+    real_profile
 }
 
 /// `_compactCoverageProfile(evaluation, threatIndexes)`: the threats the candidate scores against

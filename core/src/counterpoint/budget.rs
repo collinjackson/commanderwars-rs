@@ -426,8 +426,9 @@ pub struct CounterPick {
 }
 
 /// `_counterBestPlanCandidate(context, plan, budget, projected, currentAffordability,
-/// turnTargets)`: the allowed candidate with the best utility (the earlier in the plan's order on
-/// a tie; unordered ones after the order, by index).
+/// turnTargets)`: the allowed candidate with the best utility; ties go to the cheaper
+/// (TheMasterCreed's 52760f83), then the earlier in the plan's order (unordered ones after the
+/// order, by index), then the lower index.
 pub fn counter_best_plan_candidate(t: &Tunables, ctx: &PlanningContext, plan: &Plan, budget: i64, projected: &ProjectedTurn, current_affordability: bool, turn_targets: Option<&TurnTargets>) -> CounterPick {
     let mut best = CounterPick { candidate_index: None, utility: 0.0, cost: PLANNER_VALUE_MAX as i64, order_position: PLANNER_VALUE_MAX as usize };
     for candidate_index in 0..plan.candidates.len() {
@@ -437,7 +438,11 @@ pub fn counter_best_plan_candidate(t: &Tunables, ctx: &PlanningContext, plan: &P
         let candidate = &plan.candidates[candidate_index];
         let utility = candidate_utility(t, candidate, Some(plan), projected, candidate.transaction_cost as f64);
         let order_position = plan.order.iter().position(|&i| i == candidate_index).unwrap_or(plan.candidates.len() + candidate_index);
-        if utility > best.utility || (utility == best.utility && order_position < best.order_position) {
+        let earlier_index = best.candidate_index.is_some_and(|b| candidate_index < b);
+        if utility > best.utility
+            || (utility == best.utility
+                && (candidate.transaction_cost < best.cost || (candidate.transaction_cost == best.cost && (order_position < best.order_position || (order_position == best.order_position && earlier_index)))))
+        {
             best = CounterPick { candidate_index: Some(candidate_index), utility, cost: candidate.transaction_cost, order_position };
         }
     }
@@ -466,7 +471,8 @@ impl Default for CounterOpportunity {
 /// surplus. A forced answer is bought first on its plan (from what the other plans' floors leave;
 /// legal ignoring funds; the lineup is infeasible if it is not allowed or has no utility); then,
 /// while plans are left, the plan whose best candidate (within what the other unfilled floors
-/// leave) has the best utility buys it (ties: order position, then upstream's plan key string),
+/// leave) has the best utility buys it (ties: the cheaper since 52760f83, order position,
+/// upstream's plan key string, candidate index),
 /// each counted against the projection with the earlier picks. Today's lineup (no forced answer)
 /// needs enabled candidates; a future one, legal ones.
 pub fn counter_lineup_opportunity(t: &Tunables, ctx: &PlanningContext, plans: &[Plan], surplus: i64, projected: &ProjectedTurn, threat_index: usize, forced_answer: Option<&CounterAnswer>, turn_targets: Option<&TurnTargets>) -> CounterOpportunity {
@@ -524,9 +530,15 @@ pub fn counter_lineup_opportunity(t: &Tunables, ctx: &PlanningContext, plans: &[
             let better = match &global_best {
                 None => true,
                 Some((_, best_plan, best)) => {
+                    let key_order = plan_key_string_cmp(plan.key, plans[*best_plan].key);
+                    let earlier_index = matches!((selected.candidate_index, best.candidate_index), (Some(s), Some(b)) if s < b);
                     selected.utility > best.utility
                         || (selected.utility == best.utility
-                            && (selected.order_position < best.order_position || (selected.order_position == best.order_position && plan_key_string_cmp(plan.key, plans[*best_plan].key) == core::cmp::Ordering::Less)))
+                            && (selected.cost < best.cost
+                                || (selected.cost == best.cost
+                                    && (selected.order_position < best.order_position
+                                        || (selected.order_position == best.order_position
+                                            && (key_order == core::cmp::Ordering::Less || (key_order == core::cmp::Ordering::Equal && earlier_index)))))))
                 }
             };
             if better {

@@ -143,6 +143,9 @@ branch's values:
   day's anti-air and indirect allowances cap it. The deployment search counts whole turns, so a
   move that does not fit in this turn's movement waits for the next. If the path-query budget runs
   out, no candidate keeps a deployment estimate.
+- `52760f83` planner tie behavior: a candidate's offense profile keeps its strongest real threats
+  and, apart from them, as many phantoms, so phantoms no longer crowd out real threats. Equal
+  utilities in a counter lineup go to the cheaper unit before plan order.
 
 ### Departures from upstream
 
