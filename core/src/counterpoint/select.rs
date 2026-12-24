@@ -30,16 +30,22 @@ use libaw::{PlayerId, State, Unit};
 
 // ----- scoring -----
 
-/// `_setCandidateOrderScore(candidate, context)`: the candidate's score against the enemy army,
-/// rounded (a negative score never rounds to 0) and clamped. Ferries on island maps are not
-/// scored (they are bought for delivery, not combat).
+/// `_setCandidateOrderScore(candidate, context)`: the candidate's static combat evaluation
+/// (`baseCombatScore`, `coverageProfile`, `airCoverageDelta`, TheMasterCreed's 047e10cd) and its
+/// order score, the dynamic score rounded (a negative score never rounds to 0) and clamped.
 pub fn set_candidate_order_score(t: &Tunables, candidate: &mut Candidate, context: &PlanningContext) {
-    if context.island_mode && candidate.is_transporter && read_flag(&context.ground_carriers, candidate.id) {
-        return;
-    }
-    // `_scoreUnitAgainstEnemies(undefined, ...)` is 0.
+    let score_context = context.score_context();
+    // `_evaluateStaticCombat(undefined, ...)` is empty; upstream's dynamic score of a missing
+    // snapshot would throw, so it reads 0 here (every scored candidate has its snapshot).
+    let evaluation = match candidate.score_data.as_ref() {
+        Some(data) => evaluate_static_combat(t, data, &context.enemy_composition, &score_context),
+        None => StaticEvaluation::default(),
+    };
+    candidate.base_combat_score = clamp(finite_number(evaluation.base_combat_score, 0.0), -PLANNER_VALUE_MAX, PLANNER_VALUE_MAX);
+    candidate.coverage_profile = compact_coverage_profile(t, &evaluation, &context.static_threat_indexes);
+    candidate.air_coverage_delta = clamp(finite_number(evaluation.air_coverage_delta, 0.0), 0.0, PLANNER_VALUE_MAX);
     let raw = match candidate.score_data.as_ref() {
-        Some(data) => score_unit_against_enemies(t, data, &context.enemy_composition, &context.score_context()),
+        Some(data) => legacy_dynamic_combat_score(t, data, &evaluation, &score_context),
         None => 0.0,
     };
     let mut rounded = js_round(raw);
@@ -49,10 +55,9 @@ pub fn set_candidate_order_score(t: &Tunables, candidate: &mut Candidate, contex
     candidate.order_score = Some(clamp(rounded, -PLANNER_VALUE_MAX, PLANNER_VALUE_MAX) as i64);
 }
 
-/// `_scorePlanCandidates(plans, context, turn)`: marks anti-air and indirect candidates and, with
-/// `DYNAMIC_FLOOR`, scores every live candidate (day 1's cappers excepted).
+/// `_scorePlanCandidates(plans, context, turn)`: marks anti-air, indirect, direct-combat and
+/// tank-ferry candidates and scores every live candidate (day 1's cappers excepted).
 pub fn score_plan_candidates(t: &Tunables, plans: &mut [Plan], context: &PlanningContext, turn: i64) {
-    let dynamic = t.dynamic_floor;
     for plan in plans.iter_mut() {
         for index in 0..plan.candidates.len() {
             if candidate_rejected(plan, index) {
@@ -61,7 +66,9 @@ pub fn score_plan_candidates(t: &Tunables, plans: &mut [Plan], context: &Plannin
             let candidate = &mut plan.candidates[index];
             candidate.is_aa = candidate.score_data.as_ref().is_some_and(|d| counts_as_anti_air(t, d));
             candidate.is_indirect = candidate.score_data.as_ref().is_some_and(is_pure_indirect);
-            if dynamic && !(turn <= 1 && candidate.can_capture) {
+            candidate.is_direct_combat = candidate.score_data.as_ref().is_some_and(|d| has_direct_channel(d) && has_attack_capability(d));
+            candidate.can_transport_tank = candidate.score_data.as_ref().is_some_and(is_tank_capable_transport);
+            if !(turn <= 1 && candidate.can_capture) {
                 set_candidate_order_score(t, candidate, context);
             }
         }
@@ -115,7 +122,11 @@ pub fn weighted_candidate_order(t: &Tunables, plan: &Plan, candidates: &[usize],
         let score_candidates: Vec<&UnitSnapshot> = remaining.iter().map(|&i| plan.candidates[i].score_data.as_ref().expect("pooled candidates are enriched")).collect();
         let normalized = match mode {
             OrderMode::Inverse => inverse_cost_weights(t, &score_candidates, turn as f64),
-            OrderMode::Damage => net_damage_weights(t, &score_candidates, &context.enemy_composition, &mut context.score_context()),
+            // The plan candidates themselves since TheMasterCreed's 047e10cd: their order scores.
+            OrderMode::Damage => {
+                let remaining_candidates: Vec<&Candidate> = remaining.iter().map(|&i| &plan.candidates[i]).collect();
+                net_damage_weights(t, &remaining_candidates, &context.enemy_composition, &mut context.score_context())
+            }
             OrderMode::Cost => cost_weights(t, &score_candidates),
         };
         let roll = rng.next_planner_roll(t, normalized.total as f64);
@@ -171,7 +182,7 @@ const ORDER_DOMAINS: [Domain; 4] = [Domain::Ground, Domain::Air, Domain::Naval, 
 
 /// `_planCandidateOrder(plan, state, context, turn)`: rejects unscored candidates (and pure
 /// indirects when indirects are banned or capped), pools the rest by domain (ferries apart,
-/// admitted by `_admitTransports`), scores them, rolls whether cappers go first, and orders the
+/// admitted by `_admitTransports`), rolls whether cappers go first, and orders the
 /// plan: the first pool by weighted odds, then the second, then cappers and the rest cheapest
 /// first. A wanted ferry is moved to the front (`_ferryFirstOrder`).
 pub fn plan_candidate_order(t: &Tunables, plan: &mut Plan, rng: &mut PlannerRng, context: &PlanningContext, turn: i64) {
@@ -217,9 +228,6 @@ pub fn plan_candidate_order(t: &Tunables, plan: &mut Plan, rng: &mut PlannerRng,
     let mut cappers: Vec<usize> = Vec::new();
     let mut non_cappers: Vec<usize> = Vec::new();
     for &entry in &available {
-        if turn > 1 || !plan.candidates[entry].can_capture {
-            set_candidate_order_score(t, &mut plan.candidates[entry], context);
-        }
         let candidate = &plan.candidates[entry];
         if candidate.can_capture {
             cappers.push(entry);

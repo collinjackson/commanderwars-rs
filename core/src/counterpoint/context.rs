@@ -198,7 +198,7 @@ pub fn planning_context(t: &Tunables, inp: &PlanningInputs, islands: &mut Island
     let own_transporters = count_own_transporters(&own_snapshots, &roster.ground_ids);
     let phantom_threat_list = phantom_threats(t, s, inp.enemy_buildings, &candidate_ids, &armored_ids, &air_ids, &fielded_hp_by_id(&enemy_snapshots));
     let ferry = ferry_context(t, s, islands, &roster, inp.enemy_buildings, island_mode, &own_snapshots, &own_transporters);
-    PlanningContext {
+    let mut context = PlanningContext {
         ground_carriers: roster.carriers,
         own_counts: own_counts(&own_composition),
         own_coverage: compute_own_coverage(t, &own_composition, &enemy_composition),
@@ -220,7 +220,12 @@ pub fn planning_context(t: &Tunables, inp: &PlanningInputs, islands: &mut Island
         enemy_composition,
         own_composition,
         own_snapshots,
-    }
+        static_threats: Vec::new(),
+        static_threat_indexes: alloc::collections::BTreeMap::new(),
+    };
+    context.static_threats = static_threat_records(t, &context);
+    context.static_threat_indexes = static_threat_indexes(&context.static_threats);
+    context
 }
 
 // ----- the ferry context -----

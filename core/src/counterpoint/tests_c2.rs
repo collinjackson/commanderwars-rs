@@ -139,7 +139,10 @@ fn plan_json(p: &Plan) -> Value {
         "borrowed": p.borrowed.iter().map(|b| json!([[b.key.0, b.key.1], b.amount])).collect::<Vec<_>>(),
         "order": p.order, "rejected": p.rejected, "selected": p.selected, "executed": p.executed, "complete": p.complete,
         "candidates": p.candidates.iter().map(|c| json!([c.id.name(), c.ordinal, c.transaction_cost, c.strategic_value, c.enabled,
-            js_domain(c.domain), c.can_capture, c.is_transporter, c.is_aa, c.is_indirect, c.order_score])).collect::<Vec<_>>(),
+            js_domain(c.domain), c.can_capture, c.is_transporter, c.is_aa, c.is_indirect, c.order_score,
+            c.is_direct_combat, c.can_transport_tank, c.base_combat_score,
+            c.coverage_profile.iter().map(|e| json!([e.threat_index, e.coverage_delta, e.static_weight])).collect::<Vec<_>>(),
+            c.air_coverage_delta, c.deployment_turns, c.deployment_known, c.deployment_unreachable])).collect::<Vec<_>>(),
     })
 }
 
@@ -204,6 +207,8 @@ fn dump_stage_c2() {
         f["day"] = json!(s.day);
         f["c2Seed"] = json!(SEED);
         f["c2Funds"] = json!(FUNDS);
+        // Commander Wars' unit ids, for the harness to hand upstream (its id strings order keys).
+        f["cwIds"] = json!(U::ALL.iter().map(|&k| (k.name(), super::plans::cw_id(k))).collect::<std::collections::BTreeMap<_, _>>());
         let mut occupied: Vec<(u16, u16)> = s.buildings.keys().copied().filter(|&(x, y)| s.unit_at(x, y).is_some()).collect();
         occupied.sort_by_key(|p| (p.1, p.0));
         f["occupied"] = json!(occupied.iter().map(|p| json!([p.0, p.1])).collect::<Vec<_>>());

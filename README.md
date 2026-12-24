@@ -114,6 +114,11 @@ branch's values:
 - `16e354f7` track confirmed builds: a plan records that its build was executed, and the day's
   anti-air and indirect counts read only executed builds. Each decision here starts the day's plans
   afresh, so those counts are zero until the build at hand.
+- `047e10cd` split static combat scoring: a unit's score is a static part (damage dealt and taken
+  against the army and the phantoms, with the threats behind it) and a dynamic part (coverage
+  gaps, mobility, anti-air need, ferry demand, diversity, indirect stacking). Coverage gaps now
+  weigh the strongest threats once, not each enemy; ferries are scored too; the combat draw reads
+  the stored scores.
 
 ### Departures from upstream
 

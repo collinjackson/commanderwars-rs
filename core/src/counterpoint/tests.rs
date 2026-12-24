@@ -1,6 +1,7 @@
 //! Checks of the stage A functions against upstream's JavaScript. The expected numbers were
-//! produced by running upstream's `__counterpointai.js` (3205ace) and its tunables file under
-//! node on the same inputs (the fixture below, dumped by `dump_fixture`).
+//! produced by running `__counterpointai.js` and its tunables file under node on the same inputs
+//! (the fixture below, dumped by `dump_fixture`): upstream's (3205ace), and for the scores and
+//! weights TheMasterCreed's at the newest fork commit ported (see the README).
 
 extern crate std;
 
@@ -168,6 +169,8 @@ fn context(t: &Tunables, f: &Fixture, island: bool) -> PlanningContext {
         ban_indirects: false,
         indirect_co: false,
         fielded_indirects: count_pure_indirects(&f.own),
+        static_threats: Vec::new(),
+        static_threat_indexes: alloc::collections::BTreeMap::new(),
     }
 }
 
@@ -419,12 +422,12 @@ fn scores_and_weights_match_upstream() {
 const EXPECTED: &[(bool, &[f64], &[u64])] = &[
     (
         false,
-        &[-33253.46038302732, -24667.107439940464, -14057.238470063432, -40835.66086584591, -8769.755569085586, 26417.57273245366, -15628.113677109975, 4289.057379134223, 46531.05428464263, -2988.1300033075313],
-        &[58, 145, 318, 29, 405, 327011776, 231, 9311558, 663674954, 520],
+        &[-24919.284555985807, -20098.733627446065, -11303.345674265947, -36462.84062890407, -7233.190386562545, -146.67620888809455, -14413.276386567284, 1956.4731761006003, 6848.01336912886, -2988.1300033075313],
+        &[1431, 3577, 7870, 716, 10016, 15739, 5724, 71103938, 928838107, 12878],
     ),
     (
         true,
-        &[-33219.437809736206, -24667.107439940464, -280817.08687198156, -816713.2173169181, -17539.511138171172, 2266.686733201515, -312562.2735421995, 2144.5286895671115, 78388.32691729502, 300.0],
-        &[158, 217, 99, 20, 277, 5617615, 40, 2249824, 991965721, 166023],
+        &[-24553.41535320318, -20098.733627446065, -222585.64797684338, -729256.8125780815, -14466.38077312509, -2605.9657047781075, -288265.52773134573, 978.2365880503002, 18913.865977908245, 313.3397807202561],
+        &[1333, 1833, 833, 167, 2332, 2999, 334, 5852166, 992640312, 1497686],
     ),
 ];
