@@ -8,3 +8,5 @@ description = "Scoring helpers shared by the ported Commander Wars AIs (CoreAI, 
 
 [dependencies]
 libaw = { workspace = true }
+# Float math for Counterpoint (pow, log, floor) in no_std; the version libaw already pulls in.
+libm = { version = "=0.2.16", default-features = false }

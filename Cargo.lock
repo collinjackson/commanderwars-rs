@@ -21,6 +21,7 @@ name = "commanderwars-core"
 version = "0.1.0"
 dependencies = [
  "libaw",
+ "libm",
 ]
 
 [[package]]

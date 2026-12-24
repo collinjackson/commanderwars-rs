@@ -7,6 +7,7 @@ extern crate alloc;
 
 pub mod board;
 pub mod cos;
+pub mod counterpoint;
 pub mod influence;
 pub mod ini;
 pub mod production;
