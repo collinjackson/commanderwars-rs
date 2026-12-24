@@ -119,6 +119,11 @@ branch's values:
   gaps, mobility, anti-air need, ferry demand, diversity, indirect stacking). Coverage gaps now
   weigh the strongest threats once, not each enemy; ferries are scored too; the combat draw reads
   the stored scores.
+- `681d94ff` marginal purchase utility: the day's first planning context sets a baseline of the
+  fielded army and the threats (one per enemy unit type), and each candidate gets a purchase
+  utility, its static score adjusted for copies fielded and bought this turn, projected coverage,
+  anti-air shortfall, indirect stacking and mobility. Scores now take the candidates' median
+  movement as the mobility reference.
 
 ### Departures from upstream
 

@@ -119,6 +119,15 @@ pub struct Tunables {
     /// Extra multiplier per indirect of that type already owned, compounding with each one.
     /// Upstream `INDIRECT_STACK_PENALTY`.
     pub indirect_stack_penalty: f64,
+    /// Multiplier for each additional same-turn copy.
+    /// Upstream `SAME_TURN_DUPLICATE_FACTOR` (TheMasterCreed's 681d94ff).
+    pub same_turn_duplicate_factor: f64,
+    /// Pure indirects above this projected count receive role-wide damping.
+    /// Upstream `INDIRECT_ROLE_FREE_COUNT` (681d94ff).
+    pub indirect_role_free_count: f64,
+    /// Multiplier for each pure indirect above the free count.
+    /// Upstream `INDIRECT_ROLE_STACK_FACTOR` (681d94ff).
+    pub indirect_role_stack_factor: f64,
     /// Upstream `INDIRECT_SATURATION_FREE_COUNT`.
     pub indirect_saturation_free_count: f64,
     /// Let saturated indirect scores cross below competing negative scores.
@@ -425,6 +434,15 @@ pub struct Tunables {
     /// Most buildable units weighed in one pass. Past this the pass gives up rather than crawl.
     /// Upstream `MAX_CANDIDATE_COUNT`.
     pub max_candidate_count: f64,
+    /// Most compact threat entries retained per candidate.
+    /// Upstream `MAX_COVERAGE_PROFILE_ENTRIES` (681d94ff).
+    pub max_coverage_profile_entries: f64,
+    /// Most fielded unit ids retained in the daily baseline.
+    /// Upstream `MAX_DYNAMIC_BASELINE_COUNTS` (681d94ff).
+    pub max_dynamic_baseline_counts: f64,
+    /// Most enemy unit ids retained in the daily baseline.
+    /// Upstream `MAX_DYNAMIC_BASELINE_THREATS` (681d94ff).
+    pub max_dynamic_baseline_threats: f64,
     /// Most production plans tracked in a turn, one per building or special action.
     /// Upstream `MAX_PLAN_COUNT`.
     pub max_plan_count: f64,
@@ -533,6 +551,9 @@ impl Default for Tunables {
             aa_enemy_air_per_unit: 2.5,
             indirect_tax: 0.7,
             indirect_stack_penalty: 0.5,
+            same_turn_duplicate_factor: 0.55,
+            indirect_role_free_count: 2.0,
+            indirect_role_stack_factor: 0.75,
             indirect_saturation_free_count: 2.0,
             indirect_saturation_cost_weight: 60.0,
             max_indirect_units: -1.0,
@@ -625,6 +646,9 @@ impl Default for Tunables {
             temperature_epsilon: 0.001,
             max_random_weight_total: 1000000000.0,
             max_candidate_count: 65536.0,
+            max_coverage_profile_entries: 16.0,
+            max_dynamic_baseline_counts: 65536.0,
+            max_dynamic_baseline_threats: 65536.0,
             max_plan_count: 512.0,
             max_plan_candidates: 512.0,
             max_total_plan_candidates: 32768.0,
@@ -660,6 +684,9 @@ pub mod hard_limits {
     pub const MAX_PLANNER_DRAW_COUNT: f64 = 1_000_000_000.0;
     pub const MAX_PLANNER_STATE_LENGTH: f64 = 8_388_608.0;
     pub const MAX_CANDIDATE_COUNT: f64 = 65536.0;
+    pub const MAX_COVERAGE_PROFILE_ENTRIES: f64 = 16.0;
+    pub const MAX_DYNAMIC_BASELINE_COUNTS: f64 = 65536.0;
+    pub const MAX_DYNAMIC_BASELINE_THREATS: f64 = 65536.0;
     /// Kept under the signed limit of the engine's bounded random API.
     pub const MAX_RANDOM_WEIGHT_TOTAL: f64 = 1_000_000_000.0;
 }
@@ -694,6 +721,21 @@ impl Tunables {
     /// `_plannerLimit("MAX_PLAN_CANDIDATES", 1)`.
     pub fn plan_candidate_limit(&self) -> usize {
         Self::planner_limit(self.max_plan_candidates, 1.0, hard_limits::MAX_PLAN_CANDIDATES) as usize
+    }
+
+    /// `_plannerLimit("MAX_COVERAGE_PROFILE_ENTRIES", 1)`.
+    pub fn coverage_profile_entries_limit(&self) -> usize {
+        Self::planner_limit(self.max_coverage_profile_entries, 1.0, hard_limits::MAX_COVERAGE_PROFILE_ENTRIES) as usize
+    }
+
+    /// `_plannerLimit("MAX_DYNAMIC_BASELINE_COUNTS", 1)`.
+    pub fn dynamic_baseline_counts_limit(&self) -> usize {
+        Self::planner_limit(self.max_dynamic_baseline_counts, 1.0, hard_limits::MAX_DYNAMIC_BASELINE_COUNTS) as usize
+    }
+
+    /// `_plannerLimit("MAX_DYNAMIC_BASELINE_THREATS", 1)`.
+    pub fn dynamic_baseline_threats_limit(&self) -> usize {
+        Self::planner_limit(self.max_dynamic_baseline_threats, 1.0, hard_limits::MAX_DYNAMIC_BASELINE_THREATS) as usize
     }
 
     /// `_plannerLimit("MAX_PLAN_COUNT", 1)`.

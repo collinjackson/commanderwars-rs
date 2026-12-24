@@ -222,6 +222,7 @@ pub fn planning_context(t: &Tunables, inp: &PlanningInputs, islands: &mut Island
         own_snapshots,
         static_threats: Vec::new(),
         static_threat_indexes: alloc::collections::BTreeMap::new(),
+        mobility_reference: 0.0,
     };
     context.static_threats = static_threat_records(t, &context);
     context.static_threat_indexes = static_threat_indexes(&context.static_threats);

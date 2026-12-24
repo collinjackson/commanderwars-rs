@@ -56,6 +56,8 @@ pub struct PlannerState {
     pub special_random_funding_jitter: Option<i64>,
     pub ordinary_random_funding_jitter: Option<i64>,
     pub turn_targets: TurnTargets,
+    /// `dynamicBaseline` (TheMasterCreed's 681d94ff): set by the day's first preparation.
+    pub dynamic_baseline: Option<DynamicBaseline>,
     /// `plans`: the plans prepared so far (earlier phases and batches), sorted by key.
     pub plans: Vec<Plan>,
 }
@@ -71,6 +73,7 @@ impl PlannerState {
             special_random_funding_jitter: None,
             ordinary_random_funding_jitter: None,
             turn_targets: TurnTargets::default(),
+            dynamic_baseline: None,
             plans: Vec::new(),
         }
     }

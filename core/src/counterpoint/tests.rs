@@ -171,6 +171,7 @@ fn context(t: &Tunables, f: &Fixture, island: bool) -> PlanningContext {
         fielded_indirects: count_pure_indirects(&f.own),
         static_threats: Vec::new(),
         static_threat_indexes: alloc::collections::BTreeMap::new(),
+        mobility_reference: 0.0,
     }
 }
 

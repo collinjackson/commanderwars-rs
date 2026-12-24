@@ -296,8 +296,8 @@ pub trait UnitView {
 }
 
 /// A plan candidate read as a unit, as `_netDamageWeights` reads the candidates handed to it since
-/// TheMasterCreed's 047e10cd: its own fields only (no snapshot fields, so no damage tables and no
-/// movement).
+/// TheMasterCreed's 047e10cd: its own fields only (no snapshot fields, so no damage tables; its
+/// movement since 681d94ff).
 impl UnitView for Candidate {
     fn id(&self) -> UnitType {
         self.id
@@ -312,7 +312,7 @@ impl UnitView for Candidate {
         self.strategic_value as f64
     }
     fn movement(&self) -> f64 {
-        0.0
+        self.movement
     }
     fn min_range(&self) -> f64 {
         1.0
@@ -660,6 +660,12 @@ pub struct Candidate {
     pub is_direct_combat: bool,
     /// `canTransportTank` (`_isTankCapableTransport` of the snapshot).
     pub can_transport_tank: bool,
+    /// `indirectStacked`: a pure indirect without a range bonus (TheMasterCreed's 681d94ff).
+    pub indirect_stacked: bool,
+    /// `movement`: the snapshot's movement.
+    pub movement: f64,
+    /// `intrinsicMobilityFactor` against the context's mobility reference.
+    pub intrinsic_mobility_factor: f64,
     /// `baseCombatScore`: `_evaluateStaticCombat`'s score, clamped to the planner's value range.
     pub base_combat_score: f64,
     /// `coverageProfile` (`_compactCoverageProfile`).
@@ -670,6 +676,8 @@ pub struct Candidate {
     pub deployment_turns: f64,
     pub deployment_known: bool,
     pub deployment_unreachable: bool,
+    /// `purchaseUtility` (`_evaluateMarginalPurchase`, 681d94ff).
+    pub purchase_utility: f64,
     /// `scoreData`: the snapshot, once enriched.
     pub score_data: Option<UnitSnapshot>,
     /// `planIndex`: its index in the plan's candidates, once enriched.
@@ -688,53 +696,43 @@ pub struct CoverageEntry {
     pub static_weight: f64,
 }
 
-/// A threat's key in `_staticThreatRecords` and `_evaluateStaticCombat`: `"field:" + _unitKey`
-/// of an enemy composition entry or `"phantom:" + _unitKey` of a phantom.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub struct ThreatKey {
-    pub phantom: bool,
-    pub unit: UnitKey,
+/// Upstream's comparison of the threat keys `"#" + id` (TheMasterCreed's 681d94ff): by
+/// Commander Wars' unit id strings.
+pub fn threat_key_cmp(left: UnitType, right: UnitType) -> core::cmp::Ordering {
+    super::plans::cw_id(left).cmp(super::plans::cw_id(right))
 }
 
-impl ThreatKey {
-    /// Upstream's key string, as far as it decides an order: the prefix, the owner, the Commander
-    /// Wars unit id, the strategic value of an ownerless entry, and for an enemy entry the `"@"`
-    /// that starts its weapon profile key (the same for every unit of a type, so it never decides
-    /// between two keys and is left out).
-    pub fn js_string(&self) -> alloc::string::String {
-        use core::fmt::Write;
-        let mut s = alloc::string::String::from(if self.phantom { "phantom:" } else { "field:" });
-        if let Some(owner) = self.unit.owner {
-            let _ = write!(s, "{owner}:");
-        }
-        s.push_str(super::plans::cw_id(self.unit.kind));
-        if let Some(value) = self.unit.value {
-            let _ = write!(s, "@{value}");
-        }
-        if !self.phantom {
-            s.push('@');
-        }
-        s
-    }
-
-    /// Upstream's string comparison of two keys.
-    pub fn js_cmp(&self, other: &ThreatKey) -> core::cmp::Ordering {
-        if self == other {
-            return core::cmp::Ordering::Equal;
-        }
-        self.js_string().cmp(&other.js_string())
-    }
-}
-
-/// One record of `_staticThreatRecords`: a threat the context's army and phantoms pose, what it
-/// takes to cover it, and the coverage already fielded.
+/// One record of `_staticThreatRecords`: a unit type the context's army and phantoms pose as a
+/// threat (key `"#" + id`), what it takes to cover it, and the coverage already fielded.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct StaticThreatRecord {
-    pub key: ThreatKey,
     pub id: UnitType,
     pub need: f64,
     pub base_coverage: f64,
     pub is_air_threat: bool,
+}
+
+/// `_roleCounts`' result: units per role.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct RoleCounts {
+    pub indirect: f64,
+    pub anti_air: f64,
+    pub direct_combat: f64,
+    pub capture: f64,
+    pub transport: f64,
+}
+
+/// `dynamicBaseline` (TheMasterCreed's 681d94ff): the day's fielded army and threats, taken from
+/// the day's first planning context.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DynamicBaseline {
+    /// `fieldedCounts`: own units per type, by Commander Wars' id string.
+    pub fielded_counts: Vec<(UnitType, f64)>,
+    pub fielded_roles: RoleCounts,
+    pub threats: Vec<StaticThreatRecord>,
+    pub base_air_coverage: f64,
+    pub air_need: f64,
+    pub attack_air_share: f64,
 }
 
 /// One `{ key, amount }` entry of a plan's `borrowed` list.
@@ -814,7 +812,10 @@ pub struct PlanningContext {
     /// `staticThreats` (`_staticThreatRecords`), sorted by key.
     pub static_threats: Vec<StaticThreatRecord>,
     /// `staticThreatIndexes`: each threat's index in `static_threats`.
-    pub static_threat_indexes: BTreeMap<ThreatKey, usize>,
+    pub static_threat_indexes: BTreeMap<UnitType, usize>,
+    /// `mobilityReference`: the median movement of the candidates scored (TheMasterCreed's
+    /// 681d94ff), 0 until `_scorePlanCandidates` sets it.
+    pub mobility_reference: f64,
 }
 
 impl PlanningContext {
@@ -833,7 +834,7 @@ impl PlanningContext {
             tank_ferry_stats: self.tank_ferry_stats,
             ground_carriers: &self.ground_carriers,
             island_mode: self.island_mode,
-            mobility_reference: 0.0,
+            mobility_reference: self.mobility_reference,
         }
     }
 }

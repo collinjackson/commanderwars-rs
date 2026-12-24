@@ -142,7 +142,21 @@ fn plan_json(p: &Plan) -> Value {
             js_domain(c.domain), c.can_capture, c.is_transporter, c.is_aa, c.is_indirect, c.order_score,
             c.is_direct_combat, c.can_transport_tank, c.base_combat_score,
             c.coverage_profile.iter().map(|e| json!([e.threat_index, e.coverage_delta, e.static_weight])).collect::<Vec<_>>(),
-            c.air_coverage_delta, c.deployment_turns, c.deployment_known, c.deployment_unreachable])).collect::<Vec<_>>(),
+            c.air_coverage_delta, c.deployment_turns, c.deployment_known, c.deployment_unreachable,
+            c.indirect_stacked, c.movement, c.intrinsic_mobility_factor, c.purchase_utility])).collect::<Vec<_>>(),
+    })
+}
+
+fn roles_json(r: &RoleCounts) -> Value {
+    json!([r.indirect, r.anti_air, r.direct_combat, r.capture, r.transport])
+}
+
+fn baseline_json(b: &DynamicBaseline) -> Value {
+    json!({
+        "fieldedCounts": b.fielded_counts.iter().map(|(k, c)| json!([k.name(), c])).collect::<Vec<_>>(),
+        "fieldedRoles": roles_json(&b.fielded_roles),
+        "threats": b.threats.iter().map(|t| json!([t.id.name(), t.need, t.base_coverage, t.is_air_threat])).collect::<Vec<_>>(),
+        "baseAirCoverage": b.base_air_coverage, "airNeed": b.air_need, "attackAirShare": b.attack_air_share,
     })
 }
 
@@ -152,6 +166,7 @@ fn state_json(st: &PlannerState, rng: &PlannerRng) -> Value {
         "specialJitter": st.special_random_funding_jitter, "ordinaryJitter": st.ordinary_random_funding_jitter,
         "turnTargets": [st.turn_targets.aa_per_turn, st.turn_targets.indirect_remaining],
         "draws": rng.draw_counter, "plans": st.plans.iter().map(plan_json).collect::<Vec<_>>(),
+        "baseline": st.dynamic_baseline.as_ref().map(baseline_json),
     })
 }
 

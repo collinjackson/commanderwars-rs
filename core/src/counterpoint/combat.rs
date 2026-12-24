@@ -319,82 +319,77 @@ pub fn compute_phantom_coverage<O: UnitView, P: UnitView>(t: &Tunables, own_comp
     coverage
 }
 
-/// `_staticThreatRecords(context)`: one record per enemy composition entry (need: its HP,
-/// capturers soft-capped, times `COVERAGE_DAMAGE_SCALE`; coverage: `ownCoverage`) and per phantom
-/// (need: a fresh unit's; coverage: `phantomCoverage`), first of each key, sorted by key.
+/// `_staticThreatRecords(context)`: one record per unit type among the enemy composition entries
+/// and the phantoms (TheMasterCreed's 681d94ff keys them `"#" + id`), summing the needs (an
+/// entry's HP, capturers soft-capped, times `COVERAGE_DAMAGE_SCALE`; a phantom's fresh unit), the
+/// best fielded coverage (`ownCoverage`, `phantomCoverage`), air if any is; sorted by key, at most
+/// `MAX_DYNAMIC_BASELINE_THREATS`.
 pub fn static_threat_records(t: &Tunables, context: &PlanningContext) -> Vec<StaticThreatRecord> {
     let mut records: Vec<StaticThreatRecord> = Vec::new();
-    let mut seen: Vec<ThreatKey> = Vec::new();
+    fn record(records: &mut Vec<StaticThreatRecord>, id: UnitType) -> &mut StaticThreatRecord {
+        let index = match records.iter().position(|r| r.id == id) {
+            Some(index) => index,
+            None => {
+                records.push(StaticThreatRecord { id, need: 0.0, base_coverage: 0.0, is_air_threat: false });
+                records.len() - 1
+            }
+        };
+        &mut records[index]
+    }
     for enemy in &context.enemy_composition {
-        let key = ThreatKey { phantom: false, unit: enemy.unit_key() };
-        if seen.contains(&key) {
-            continue;
-        }
-        seen.push(key);
         let mut hp = enemy.hp_sum().max(0.0);
         if enemy.can_capture() {
             hp = softcap_capper_hp(t, hp);
         }
-        records.push(StaticThreatRecord {
-            key,
-            id: enemy.id(),
-            need: hp * t.coverage_damage_scale,
-            base_coverage: context.own_coverage.get(&enemy.unit_key()).copied().unwrap_or(0.0),
-            is_air_threat: is_air_threat(enemy),
-        });
+        let coverage = context.own_coverage.get(&enemy.unit_key()).copied().unwrap_or(0.0);
+        let r = record(&mut records, enemy.id());
+        r.need += hp * t.coverage_damage_scale;
+        r.base_coverage = r.base_coverage.max(coverage);
+        r.is_air_threat = r.is_air_threat || is_air_threat(enemy);
     }
     for phantom in &context.phantom_threats {
-        let key = ThreatKey { phantom: true, unit: phantom.unit_key() };
-        if seen.contains(&key) {
-            continue;
-        }
-        seen.push(key);
-        records.push(StaticThreatRecord {
-            key,
-            id: phantom.id(),
-            need: PHANTOM_RETAL_HP * t.coverage_damage_scale,
-            base_coverage: context.phantom_coverage.get(&phantom.unit_key()).copied().unwrap_or(0.0),
-            is_air_threat: is_air_threat(phantom),
-        });
+        let coverage = context.phantom_coverage.get(&phantom.unit_key()).copied().unwrap_or(0.0);
+        let r = record(&mut records, phantom.id());
+        r.need += PHANTOM_RETAL_HP * t.coverage_damage_scale;
+        r.base_coverage = r.base_coverage.max(coverage);
+        r.is_air_threat = r.is_air_threat || is_air_threat(phantom);
     }
-    records.sort_by(|l, r| l.key.js_cmp(&r.key));
+    records.sort_by(|l, r| threat_key_cmp(l.id, r.id));
+    records.truncate(t.dynamic_baseline_threats_limit());
     records
 }
 
 /// `_staticThreatIndexes(records)`: each key's index.
-pub fn static_threat_indexes(records: &[StaticThreatRecord]) -> BTreeMap<ThreatKey, usize> {
+pub fn static_threat_indexes(records: &[StaticThreatRecord]) -> BTreeMap<UnitType, usize> {
     let mut indexes = BTreeMap::new();
     for (index, record) in records.iter().enumerate() {
-        indexes.insert(record.key, index);
+        indexes.insert(record.id, index);
     }
     indexes
 }
 
 /// `_coverageProfileLimit`: `min(_plannerLimit("MAX_COVERAGE_PROFILE_ENTRIES", 1),
-/// TOP_N_WEIGHTS.length)`. No tunable sets `MAX_COVERAGE_PROFILE_ENTRIES` (it is only a hard
-/// limit, 16), so `_plannerLimit` reads its minimum: 1.
+/// TOP_N_WEIGHTS.length)`.
 pub fn coverage_profile_limit(t: &Tunables) -> usize {
-    1usize.min(t.top_n_weights.len())
+    t.coverage_profile_entries_limit().min(t.top_n_weights.len())
 }
 
 /// `_compactCoverageProfile(evaluation, threatIndexes)`: the threats the candidate both scores
-/// against and covers, the strongest contribution per threat, the `_coverageProfileLimit`
-/// strongest (ties by index), each with its share of their total.
-pub fn compact_coverage_profile(t: &Tunables, evaluation: &StaticEvaluation, threat_indexes: &BTreeMap<ThreatKey, usize>) -> Vec<CoverageEntry> {
+/// against and covers, per threat the summed contribution and the best coverage (681d94ff), the
+/// `_coverageProfileLimit` strongest (ties by index), each with its share of their total.
+pub fn compact_coverage_profile(t: &Tunables, evaluation: &StaticEvaluation, threat_indexes: &BTreeMap<UnitType, usize>) -> Vec<CoverageEntry> {
     // (threatIndex, coverageDelta, staticContribution), in first-seen order.
     let mut by_index: Vec<(usize, f64, f64)> = Vec::new();
     for threat in &evaluation.threat_profile {
-        let Some(&threat_index) = threat_indexes.get(&threat.key) else { continue };
+        let Some(&threat_index) = threat_indexes.get(&threat.id) else { continue };
         if !(threat.static_contribution > 0.0) || !(threat.coverage_delta > 0.0) {
             continue;
         }
-        let entry = (threat_index, PLANNER_VALUE_MAX.min(threat.coverage_delta), threat.static_contribution);
         match by_index.iter_mut().find(|e| e.0 == threat_index) {
-            None => by_index.push(entry),
+            None => by_index.push((threat_index, PLANNER_VALUE_MAX.min(threat.coverage_delta), threat.static_contribution)),
             Some(previous) => {
-                if threat.static_contribution > previous.2 {
-                    *previous = entry;
-                }
+                previous.2 += threat.static_contribution;
+                previous.1 = previous.1.max(threat.coverage_delta);
             }
         }
     }
@@ -735,8 +730,10 @@ pub fn median_movement<C: UnitView + ?Sized>(candidates: &[&C]) -> f64 {
 /// against, what covering it takes, the coverage one candidate adds and its contribution.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct StaticThreat {
-    pub key: ThreatKey,
+    /// The key is `"#" + id` since TheMasterCreed's 681d94ff.
     pub id: UnitType,
+    /// `coverageKey`: the entry's or phantom's own key, for its fielded coverage.
+    pub coverage_key: UnitKey,
     pub need: f64,
     pub coverage_delta: f64,
     pub static_contribution: f64,
@@ -889,8 +886,8 @@ pub fn evaluate_static_combat<C: UnitView + ?Sized, E: UnitView>(t: &Tunables, c
         offense_contributions.push(offense_contribution);
         if offense_contribution > 0.0 {
             static_threats.push(StaticThreat {
-                key: ThreatKey { phantom: false, unit: enemy.unit_key() },
                 id: enemy_id,
+                coverage_key: enemy.unit_key(),
                 need: threat_need,
                 coverage_delta: coverage_damage(damage_against(candidate, enemy_id), t.coverage_quality_damage),
                 static_contribution: offense_contribution,
@@ -959,8 +956,8 @@ pub fn evaluate_static_combat<C: UnitView + ?Sized, E: UnitView>(t: &Tunables, c
             phantom_best = phantom_best.max(phantom_contribution);
             if phantom_contribution > 0.0 {
                 static_threats.push(StaticThreat {
-                    key: ThreatKey { phantom: true, unit: phantom.unit_key() },
                     id: phantom.id,
+                    coverage_key: phantom.unit_key(),
                     need: PHANTOM_RETAL_HP * t.coverage_damage_scale,
                     coverage_delta: coverage_damage(phantom_all_damage_taken(phantom, candidate), t.coverage_quality_damage),
                     static_contribution: phantom_contribution * phantom_offense_weight,
@@ -1015,7 +1012,7 @@ pub fn evaluate_static_combat<C: UnitView + ?Sized, E: UnitView>(t: &Tunables, c
 /// `_legacyThreatCoverage(context, threat)`: the coverage already fielded against the threat.
 pub fn legacy_threat_coverage(ctx: &ScoreContext, threat: &StaticThreat) -> f64 {
     let table = if threat.phantom { ctx.phantom_coverage } else { ctx.own_coverage };
-    table.get(&threat.key.unit).copied().unwrap_or(0.0)
+    table.get(&threat.coverage_key).copied().unwrap_or(0.0)
 }
 
 /// `_legacyCoverageFactor(evaluation, candidateValue, context)`: the coverage gap factor of the
@@ -1027,7 +1024,7 @@ pub fn legacy_coverage_factor(t: &Tunables, evaluation: &StaticEvaluation, candi
         if l.static_contribution != r.static_contribution {
             return r.static_contribution.partial_cmp(&l.static_contribution).unwrap_or(core::cmp::Ordering::Equal);
         }
-        l.key.js_cmp(&r.key)
+        threat_key_cmp(l.id, r.id)
     });
     let mut total_weight = 0.0;
     let mut weighted_factor = 0.0;

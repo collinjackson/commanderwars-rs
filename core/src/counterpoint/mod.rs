@@ -11,13 +11,15 @@
 //! build lists, plans, discovery, the roster, rejection, enrichment), [`snapshots`] (probes,
 //! damage profiles, unit snapshots, phantom threats), [`context`] (the planning context, islands,
 //! the ferry context, transport admission, capture targets), [`budget`] (floors, saving, the phase
-//! allocation, borrowing), [`select`] (scoring, ordering, selection, the phase preparation and
+//! allocation, borrowing), [`marginal`] (the day's baseline, the turn's projection and the
+//! marginal purchase utility, TheMasterCreed's), [`select`] (scoring, ordering, selection, the phase preparation and
 //! the build scan). [`choose`] is the entry point. Upstream function names are kept in
 //! snake case and named in each doc comment.
 
 pub mod budget;
 pub mod combat;
 pub mod context;
+pub mod marginal;
 pub mod plans;
 pub mod select;
 pub mod snapshots;

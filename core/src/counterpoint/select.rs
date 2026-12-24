@@ -17,6 +17,7 @@
 use super::budget::*;
 use super::combat::*;
 use super::context::{admit_transports, planning_context, PlanningInputs};
+use super::marginal::*;
 use super::plans::*;
 use super::tunables::Tunables;
 use super::types::*;
@@ -55,22 +56,34 @@ pub fn set_candidate_order_score(t: &Tunables, candidate: &mut Candidate, contex
     candidate.order_score = Some(clamp(rounded, -PLANNER_VALUE_MAX, PLANNER_VALUE_MAX) as i64);
 }
 
-/// `_scorePlanCandidates(plans, context, turn)`: marks anti-air, indirect, direct-combat and
-/// tank-ferry candidates and scores every live candidate (day 1's cappers excepted).
-pub fn score_plan_candidates(t: &Tunables, plans: &mut [Plan], context: &PlanningContext, turn: i64) {
-    for plan in plans.iter_mut() {
-        for index in 0..plan.candidates.len() {
-            if candidate_rejected(plan, index) {
+/// `_scorePlanCandidates(plans, context, turn, projected)`: sets the context's mobility reference
+/// (the median movement of every candidate's snapshot, TheMasterCreed's 681d94ff), marks
+/// anti-air, indirect, direct-combat and tank-ferry candidates, their movement, indirect stacking
+/// and intrinsic mobility, scores every live candidate (day 1's cappers excepted) and sets its
+/// marginal purchase utility against the turn's projection.
+pub fn score_plan_candidates(t: &Tunables, plans: &mut [Plan], context: &mut PlanningContext, turn: i64, projected: &ProjectedTurn) {
+    let scoring: Vec<&UnitSnapshot> = plans.iter().flat_map(|p| p.candidates.iter()).filter_map(|c| c.score_data.as_ref()).collect();
+    context.mobility_reference = median_movement(&scoring);
+    for plan_index in 0..plans.len() {
+        for index in 0..plans[plan_index].candidates.len() {
+            if candidate_rejected(&plans[plan_index], index) {
                 continue;
             }
-            let candidate = &mut plan.candidates[index];
+            let candidate = &mut plans[plan_index].candidates[index];
             candidate.is_aa = candidate.score_data.as_ref().is_some_and(|d| counts_as_anti_air(t, d));
             candidate.is_indirect = candidate.score_data.as_ref().is_some_and(is_pure_indirect);
             candidate.is_direct_combat = candidate.score_data.as_ref().is_some_and(|d| has_direct_channel(d) && has_attack_capability(d));
             candidate.can_transport_tank = candidate.score_data.as_ref().is_some_and(is_tank_capable_transport);
+            candidate.movement = candidate.score_data.as_ref().map_or(0.0, |d| d.movement.max(0.0));
+            candidate.indirect_stacked = candidate.is_indirect && context.indirect_range_deltas[candidate.id as usize] < 1.0;
+            let mobility_movement = if candidate.domain == Domain::Air { candidate.movement * t.mobility_air_reach_bonus } else { candidate.movement };
+            candidate.intrinsic_mobility_factor = intrinsic_mobility_factor(t, mobility_movement, context.mobility_reference);
             if !(turn <= 1 && candidate.can_capture) {
                 set_candidate_order_score(t, candidate, context);
             }
+            let candidate = &plans[plan_index].candidates[index];
+            let marginal = evaluate_marginal_purchase(t, candidate, Some(&plans[plan_index]), projected, candidate.transaction_cost as f64);
+            plans[plan_index].candidates[index].purchase_utility = clamp(finite_number(marginal.purchase_utility, 0.0), -PLANNER_VALUE_MAX, PLANNER_VALUE_MAX);
         }
     }
 }
@@ -675,7 +688,11 @@ pub fn prepare_plans(t: &Tunables, inp: &PhaseInputs, islands: &mut IslandMaps, 
         bounded.push(plan);
     }
     let mut plans = bounded;
-    let context = planning_context(t, &inp.planning(), islands, &mut plans);
+    let mut context = planning_context(t, &inp.planning(), islands, &mut plans);
+    // The day's first context sets the baseline; every batch scores against its threats.
+    ensure_dynamic_baseline(t, state, &context);
+    context.static_threats = state.dynamic_baseline.as_ref().expect("the baseline is set").threats.clone();
+    context.static_threat_indexes = static_threat_indexes(&context.static_threats);
     let blocked = blocked_production_status(t, s, inp.me, inp.buildings, &state.plans, &plans);
     let ordinary_phase = phase == Phase::Ordinary;
     let funds = inp.funds();
@@ -688,7 +705,10 @@ pub fn prepare_plans(t: &Tunables, inp: &PhaseInputs, islands: &mut IslandMaps, 
     }
     designate_strategic_holders(t, &mut plans, inp.enemy_units, if ordinary_phase { blocked.count } else { 0 });
     let day = s.day as i64;
-    score_plan_candidates(t, &mut plans, &context, day);
+    {
+        let projected = projected_turn_context(state.dynamic_baseline.as_ref().expect("the baseline is set"), &state.plans);
+        score_plan_candidates(t, &mut plans, &mut context, day, &projected);
+    }
     if !state.special_prepared && !state.ordinary_prepared {
         state.turn_targets = compute_turn_targets(t, &context);
     }
