@@ -1,5 +1,5 @@
 [workspace]
-members = ["core", "bots/normal"]
+members = ["core", "bots/normal", "bots/normal-counterpoint"]
 resolver = "2"
 # CI checks libaw-arena out here to play the modules; it is not part of this workspace.
 exclude = ["arena"]

@@ -37,6 +37,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "commanderwars-normal-counterpoint"
+version = "0.1.0"
+dependencies = [
+ "arena-bot",
+ "commanderwars-normal",
+ "libaw",
+ "postcard",
+ "serde_json",
+]
+
+[[package]]
 name = "embedded-io"
 version = "0.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"

@@ -28,12 +28,12 @@ pub fn pick_index(s: &libaw::State) -> i32 {
     libaw::actions::legal_actions(s).iter().position(|l| *l == a).map_or(-1, |i| i as i32)
 }
 
-#[cfg(target_arch = "wasm32")]
+#[cfg(all(target_arch = "wasm32", feature = "export"))]
 fn pick(_seat: u32) -> i32 {
     let Ok(s) = postcard::from_bytes::<libaw::State>(&arena_bot::view_bytes()) else {
         return CANT_READ_VIEW;
     };
     pick_index(&s)
 }
-#[cfg(target_arch = "wasm32")]
+#[cfg(all(target_arch = "wasm32", feature = "export"))]
 arena_bot::bot!(pick);

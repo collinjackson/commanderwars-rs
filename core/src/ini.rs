@@ -1,8 +1,12 @@
 //! The Normal AI's weights: Commander Wars' `resources/aidata/normal/normal.ini` (Robosturm,
 //! LGPL-3.0, at 3205ace), carried unchanged in `data/normal.ini` and read here. Keys the file
 //! leaves out take the defaults from `NormalAi::NormalAi`'s table in `ai/normalai.cpp`.
+//! The Counterpoint profile reads `data/counterpoint.ini` (upstream's
+//! `resources/aidata/normal/counterpoint.ini`, unchanged) over it, as `NormalAi::onGameStart`
+//! loads it after normal.ini: only the keys it contains change.
 
 const NORMAL_INI: &str = include_str!("../data/normal.ini");
+const COUNTERPOINT_INI: &str = include_str!("../data/counterpoint.ini");
 
 /// The weights the port reads, by upstream's names.
 #[derive(Clone, Debug)]
@@ -48,8 +52,8 @@ pub struct Weights {
     pub own_building_prune_range: f32,
 }
 
-fn lookup(name: &str) -> Option<f32> {
-    for line in NORMAL_INI.lines() {
+fn lookup(file: &str, name: &str) -> Option<f32> {
+    for line in file.lines() {
         let line = line.trim();
         if line.starts_with('#') || line.starts_with('[') {
             continue;
@@ -66,7 +70,17 @@ fn lookup(name: &str) -> Option<f32> {
 impl Weights {
     /// normal.ini, with upstream's defaults for keys it doesn't set.
     pub fn normal() -> Weights {
-        let g = |name: &str, default: f32| lookup(name).unwrap_or(default);
+        Self::read(&[NORMAL_INI])
+    }
+
+    /// The Counterpoint profile: normal.ini, then counterpoint.ini over it.
+    pub fn counterpoint() -> Weights {
+        Self::read(&[NORMAL_INI, COUNTERPOINT_INI])
+    }
+
+    /// `files` in load order: a key takes the last file's value that sets it.
+    fn read(files: &[&str]) -> Weights {
+        let g = |name: &str, default: f32| files.iter().rev().find_map(|f| lookup(f, name)).unwrap_or(default);
         Weights {
             min_movement_damage: g("MinMovementDamage", 0.3),
             min_attack_funds: g("MinAttackFunds", 0.0),
@@ -118,5 +132,24 @@ mod tests {
         assert_eq!(w.cheap_unit_value, 1200.0);
         // not in the file: upstream's default
         assert_eq!(w.own_building_prune_range, 10.0);
+    }
+
+    #[test]
+    fn counterpoint_ini_overlays_normal_ini() {
+        let n = super::Weights::normal();
+        let w = super::Weights::counterpoint();
+        assert_eq!(w.min_movement_damage, 0.25);
+        assert_eq!(w.not_attackable_damage, 20.0);
+        assert_eq!(w.enemy_prune_range, 5.0);
+        assert_eq!(w.influence_unit_range, 2.5);
+        assert_eq!(w.own_indirect_attack_value, 5.0);
+        assert_eq!(w.enemy_kill_bonus, 1.4);
+        assert_eq!(w.enemy_counter_damage_multiplier, 7.0);
+        assert_eq!(w.support_damage_bonus, 1.0);
+        assert_eq!(w.influence_multiplier, 0.6);
+        // the rest keeps normal.ini's values
+        assert_eq!(w.min_hp_damage, n.min_hp_damage);
+        assert_eq!(w.cheap_unit_value, n.cheap_unit_value);
+        assert_eq!(w.enemy_unit_count_damage_reduction_multiplier, n.enemy_unit_count_damage_reduction_multiplier);
     }
 }

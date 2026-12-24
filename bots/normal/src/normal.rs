@@ -12,6 +12,7 @@ use alloc::vec::Vec;
 use core::cell::RefCell;
 
 use commanderwars_core::board::*;
+use commanderwars_core::counterpoint;
 use commanderwars_core::cos::{ai_use_power, PowerInput, PowerUse, TurnMode};
 use commanderwars_core::influence::InfluenceMap;
 use commanderwars_core::ini::Weights;
@@ -44,9 +45,20 @@ struct DamageData {
     hp_diff: f32,
 }
 
+/// Which of upstream's Normal AI setups plays: the standard one, or the Counterpoint behavior
+/// (`GameEnums::AiBehavior_Counterpoint`: counterpoint.ini over normal.ini, and Counterpoint's
+/// production planner in place of the standard production system).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Profile {
+    #[default]
+    Normal,
+    Counterpoint,
+}
+
 pub struct NormalAi<'a> {
     s: &'a State,
     me: PlayerId,
+    profile: Profile,
     w: Weights,
     own: Vec<UnitData>,
     /// `m_EnemyUnits`: pruned enemies with their data, for counter damage.
@@ -67,13 +79,21 @@ const INF: i32 = i32::MAX;
 
 impl<'a> NormalAi<'a> {
     pub fn new(s: &'a State) -> NormalAi<'a> {
+        Self::with_profile(s, Profile::Normal)
+    }
+
+    pub fn with_profile(s: &'a State, profile: Profile) -> NormalAi<'a> {
         let me = s.current;
-        let w = Weights::normal();
+        let w = match profile {
+            Profile::Normal => Weights::normal(),
+            Profile::Counterpoint => Weights::counterpoint(),
+        };
         let mut islands = IslandMaps::new();
         let influence = InfluenceMap::new(s, &mut islands);
         let mut ai = NormalAi {
             s,
             me,
+            profile,
             w,
             own: Vec::new(),
             enemy_data: Vec::new(),
@@ -1412,12 +1432,22 @@ impl<'a> NormalAi<'a> {
         None
     }
 
-    /// `NormalAi::buildUnits` through the standard production system.
+    /// `NormalAi::buildUnits` through the standard production system, or Counterpoint's planner
+    /// in the Counterpoint profile. Either way `SimpleProductionSystem::buildUnit` answers for
+    /// the production step: when the script builds nothing, `buildUnits` builds nothing (its own
+    /// fallback scoring runs only for a production system that is disabled or uninitialized,
+    /// which neither is).
     fn build_units(&self) -> Option<Action> {
         let enemies: Vec<&Unit> = self.enemies.iter().map(|&e| self.unit(e)).collect();
         let pruned = self.prune_enemies(enemies);
         let mut islands = self.islands.borrow_mut();
-        let (at, kind) = Production::new(self.s, self.me, pruned, &mut islands).choose()?;
+        let (at, kind) = match self.profile {
+            Profile::Normal => Production::new(self.s, self.me, pruned, &mut islands).choose()?,
+            Profile::Counterpoint => {
+                let all = self.enemy_units_all();
+                counterpoint::choose(self.s, self.me, &pruned, &all, &self.enemy_buildings, &mut islands)?
+            }
+        };
         Some(Action::Build { at, kind })
     }
 

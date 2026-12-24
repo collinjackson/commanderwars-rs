@@ -9,6 +9,11 @@ description = "Commander Wars' Normal AI (by Robosturm) with its standard produc
 [lib]
 crate-type = ["cdylib", "rlib"]
 
+[features]
+default = ["export"]
+# The module's exports (`arena_pick`, ...). Off when another bot uses this crate as a library.
+export = []
+
 [dependencies]
 commanderwars-core = { path = "../../core" }
 libaw = { workspace = true }

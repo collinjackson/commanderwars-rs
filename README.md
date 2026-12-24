@@ -21,9 +21,11 @@ libaw-arena's referee is built with.
 | AI | Crate | Module | Upstream |
 |---|---|---|---|
 | Normal, standard production | `bots/normal` | `commanderwars_normal.wasm` | `ai/normalai.cpp`, `ai/coreai*.cpp`, `ai/capturebuildingselector.cpp`, `ai/transporterselector.cpp`, `ai/influencefrontmap.cpp`, `ai/productionSystem/simpleproductionsystem.cpp`, `resources/aidata/normal/` |
+| Normal, Counterpoint production | `bots/normal-counterpoint` | `commanderwars_normal_counterpoint.wasm` | the Normal AI's, plus `resources/aidata/normal/__counterpointai.js`, `___counterpoint_user_tunables.js`, `counterpoint.ini`, `__aibehaviordispatch.js` |
 
-Not ported yet: the Counterpoint production behavior (by TheMasterCreed), the Normal AI's Offensive
-and Defensive weight sets, Very Easy, and the unfinished Heavy AI.
+Not ported yet: TheMasterCreed's newer Counterpoint changes (fork branch
+`ai/counterpoint-improvements`), the Normal AI's Offensive and Defensive weight sets, Very Easy, and
+the unfinished Heavy AI.
 
 ## Normal
 
@@ -86,10 +88,50 @@ from `normalai.cpp`.
 
   Nothing from that branch's coordinator is ported.
 
+## Normal with Counterpoint
+
+**The Normal AI with the Counterpoint production planner by TheMasterCreed** (Commander Wars'
+"Counterpoint" AI behavior rule, LGPL-3.0, as merged upstream at `3205ace`). It plays the Normal AI
+above, with two changes, as upstream's `AiBehavior_Counterpoint` does for a Normal AI player:
+
+- the weights are `resources/aidata/normal/counterpoint.ini` read over normal.ini, copied unchanged
+  into `core/data/counterpoint.ini` (more risk when moving, earlier counters, a wider enemy horizon,
+  less weight on counter damage);
+- every build comes from Counterpoint in place of the standard production system. Counterpoint
+  scores each unit a factory offers against the whole enemy army (damage dealt and taken, gaps in
+  my coverage, the units the enemy could build next turn, mobility, ferries on island maps), splits
+  the treasury into per-factory budgets (capturer floors, value targets, saving for a ferry or a
+  counter, strategic holds for a stronger unit), orders each factory's units by weighted draws,
+  and buys the first pick that fits. When it builds nothing, the AI builds nothing, as upstream.
+
+The planner is in `core/src/counterpoint/`, with upstream's function names and its tunables
+(`___counterpoint_user_tunables.js`) as `Tunables`.
+
+### Departures from upstream
+
+- **Stateless decisions.** Upstream plans the day once (`prepareProduction`, `onNewBuildQueue`),
+  saves the plans in a game variable and works through them on each build. Here every build
+  decision plans the day afresh from the board and then runs upstream's build scan once; builds made
+  earlier in the day show as occupied factories and a smaller treasury. Saving, loading and
+  checking the planner state are left out.
+- **Random draws.** Upstream's counter-mode xorshift stream is kept, but seeded from a hash of the
+  day, the player and the map (upstream: from the game, the day and the player, or at random, its
+  default), and each decision starts the stream afresh.
+- **No special production.** AWBW has no Black Hole factories or nests, so the special phase plans
+  nothing (it still sets the day's anti-air and indirect targets, as upstream's does) and the
+  factory menu hooks are left out.
+- **AWBW's units and rules through libaw.** Only AWBW's units exist. A factory's list is libaw's
+  build menu at the owner's CO prices, in Commander Wars' list order. Base damage is libaw's damage
+  chart, one weapon per unit. Islands are libaw's movement costs, indirect range bonuses libaw's CO
+  rules. A build counts as executed when libaw calls it legal.
+- **Order.** Units and buildings are taken row by row (upstream shuffles its building list); the
+  build scan sees factories nearest an enemy first, as the standard production system does.
+- **Fog.** Counterpoint reads what the view shows, enemy units and funds included.
+
 ## Results
 
-Measured 2026-12-24 in libaw-arena's referee, 30 days, no fog, on five two-player AWBW maps, each
-pair playing once from each seat (50 games for each bot):
+Commander Wars Normal (standard production), measured 2026-12-24 in libaw-arena's referee, 30 days,
+no fog, on five two-player AWBW maps, each pair playing once from each seat (50 games for each bot):
 
 | Bot | Won | Drawn | Lost |
 |---|---|---|---|
@@ -113,7 +155,11 @@ always has its six opening infantry still to build, while the port stops at six 
     ./build.sh                  # every bot's module, reproducibly; prints each sha256
     cargo test --release        # whole games on libaw: every pick legal, same view gives the same pick
 
-`core/testdata/skirmish.json` is libaw-arena's skirmish map. CI (`.github/workflows/test.yml`) also
+`core/testdata/skirmish.json` is libaw-arena's skirmish map. `PILOT_MAPS=<folder>` adds games on the
+pilot maps (AWBW start states `m<id>.json`, not in this repo), and a golden of the Normal AI's picks
+(`core/testdata/normal_picks.json`) shows the Normal bot is unchanged. The Counterpoint planner is
+checked against upstream's JavaScript run in node: `core/testdata/counterpoint_*.json` hold node's
+answers on the same positions. CI (`.github/workflows/test.yml`) also
 plays each module against libaw-arena's example bots in the referee and verifies every game.
 Releases: push a tag `vN`. The release attaches every bot's module, and its notes carry each module's
 `bots.json` entry.
@@ -126,6 +172,8 @@ it builds on the GNU General Public License version 3, in [COPYING](COPYING).
 The AI logic in `bots/` and `core/` is adapted from Commander Wars at commit
 [`3205ace`](https://github.com/Robosturm/Commander_Wars/tree/3205ace6b8e20e4c30c73de89b5a3d6ecb640b2c),
 copyright Robosturm and the Commander Wars contributors, with fixes by TheMasterCreed (fork branch
-`feature/coordinated-ai-clean`). `core/data/normal.ini` is upstream's file, unchanged. The rest is
+`feature/coordinated-ai-clean`). The Counterpoint production planner (`core/src/counterpoint/`) is
+adapted from Commander Wars' Counterpoint production planner by TheMasterCreed. `core/data/normal.ini`
+and `core/data/counterpoint.ini` are upstream's files, unchanged. The rest is
 copyright 2026 the commanderwars-rs contributors. Nothing from Commander Wars' art, sound, maps or
 other non-code assets is used.
