@@ -330,6 +330,7 @@ pub fn new_plan(t: &Tunables, data: &ProductionActionData, phase: Phase) -> Plan
         order: Vec::new(),
         rejected,
         selected: None,
+        executed: false,
         complete: false,
         enemy_distance: None,
     };

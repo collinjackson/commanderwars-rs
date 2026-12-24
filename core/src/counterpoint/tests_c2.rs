@@ -5,7 +5,8 @@
 //! `buildUnitSimpleProductionSystem`) with `check_stageC2.js`'s stubs, which keep the planner
 //! state in a stub game variable and accept exactly the builds libaw calls legal. The day's
 //! prepared plans, the state when the build is made (or the scan ends) and the build agree.
-//! Node's output is checked in as `core/testdata/counterpoint_c2_<position>.json`.
+//! Node's output is checked in as `core/testdata/counterpoint_c2_<position>.json`, from
+//! TheMasterCreed's JavaScript at the newest fork commit ported (see the README).
 
 extern crate std;
 
@@ -136,7 +137,7 @@ fn plan_json(p: &Plan) -> Value {
         "forcedBuild": p.forced_build, "randomSurplusFunded": p.random_surplus_funded, "available": p.available,
         "allowCapperBorrow": p.allow_capper_borrow,
         "borrowed": p.borrowed.iter().map(|b| json!([[b.key.0, b.key.1], b.amount])).collect::<Vec<_>>(),
-        "order": p.order, "rejected": p.rejected, "selected": p.selected, "complete": p.complete,
+        "order": p.order, "rejected": p.rejected, "selected": p.selected, "executed": p.executed, "complete": p.complete,
         "candidates": p.candidates.iter().map(|c| json!([c.id.name(), c.ordinal, c.transaction_cost, c.strategic_value, c.enabled,
             js_domain(c.domain), c.can_capture, c.is_transporter, c.is_aa, c.is_indirect, c.order_score])).collect::<Vec<_>>(),
     })

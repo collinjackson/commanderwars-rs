@@ -218,12 +218,12 @@ pub fn is_ground_factory_plan(plan: &Plan) -> bool {
     plan.candidates.iter().any(|c| c.domain == Domain::Ground && !c.is_transporter)
 }
 
-/// `_countCompletedBuilds(plans, flag)`: completed plans whose selected candidate has the flag
+/// `_countCompletedBuilds(plans, flag)`: plans whose confirmed build (`executed`) has the flag
 /// (`isAA` or `isIndirect`).
 pub fn count_completed_builds(plans: &[Plan], flag: fn(&Candidate) -> bool) -> f64 {
     plans
         .iter()
-        .filter(|p| p.complete && p.selected.is_some_and(|i| p.candidates.get(i).is_some_and(flag)))
+        .filter(|p| p.executed && p.selected.is_some_and(|i| p.candidates.get(i).is_some_and(flag)))
         .count() as f64
 }
 
@@ -767,6 +767,7 @@ pub fn complete_unfunded_random_plans(plans: &mut [Plan], paid: &[usize]) {
         let outside_subset = !plan.random_surplus_funded && !plan.has_free && plan.reserved_budget == 0;
         let funded_but_unaffordable = plan.random_surplus_funded && (cheapest < 0 || cheapest > plan.reserved_budget);
         if !plan.skipped && (outside_subset || funded_but_unaffordable) {
+            plans[index].executed = false;
             plans[index].complete = true;
         }
     }
@@ -886,6 +887,7 @@ pub fn allocate_phase_budgets(t: &Tunables, state: &mut PlannerState, rng: &mut 
             }
             reclaimed += freed;
             plans[plan].reserved_budget = 0;
+            plans[plan].executed = false;
             plans[plan].complete = true;
         } else if !plans[plan].complete && (!t.random_surplus_funding || plans[plan].random_surplus_funded) {
             survivors.push(plan);
@@ -983,6 +985,13 @@ pub fn complete_plan(t: &Tunables, plans: &mut [Plan], plan_index: usize, spent:
     release_plan_budget(t, plans, plan_index, spent);
 }
 
+/// `_recordSuccessfulBuild(plans, planIndex, spent)`: marks the build confirmed and completes
+/// the plan.
+pub fn record_successful_build(t: &Tunables, plans: &mut [Plan], plan_index: usize, spent: i64) {
+    plans[plan_index].executed = true;
+    complete_plan(t, plans, plan_index, spent);
+}
+
 /// `_abandonPlan(plans, planIndex)`: returns the loans, clears the hold and selection flags and
 /// completes the plan with nothing spent.
 pub fn abandon_plan(t: &Tunables, plans: &mut [Plan], plan_index: usize) {
@@ -994,6 +1003,7 @@ pub fn abandon_plan(t: &Tunables, plans: &mut [Plan], plan_index: usize) {
     plan.random_surplus_funded = false;
     plan.available = false;
     plan.selected = None;
+    plan.executed = false;
     complete_plan(t, plans, plan_index, 0);
 }
 

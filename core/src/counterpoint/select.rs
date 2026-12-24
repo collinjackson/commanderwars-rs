@@ -877,6 +877,7 @@ pub fn build_unit_simple_production_system(t: &Tunables, inp: &PhaseInputs, isla
                             break;
                         };
                         if legal((x, y), resolved.id, resolved.cost) {
+                            record_successful_build(t, &mut state.plans, plan_index, resolved.cost);
                             return Some(((x, y), resolved.id));
                         }
                         reject_plan_candidate(t, &mut state.plans, plan_index, resolved.candidate_index);

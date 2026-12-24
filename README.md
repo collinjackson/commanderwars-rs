@@ -23,9 +23,8 @@ libaw-arena's referee is built with.
 | Normal, standard production | `bots/normal` | `commanderwars_normal.wasm` | `ai/normalai.cpp`, `ai/coreai*.cpp`, `ai/capturebuildingselector.cpp`, `ai/transporterselector.cpp`, `ai/influencefrontmap.cpp`, `ai/productionSystem/simpleproductionsystem.cpp`, `resources/aidata/normal/` |
 | Normal, Counterpoint production | `bots/normal-counterpoint` | `commanderwars_normal_counterpoint.wasm` | the Normal AI's, plus `resources/aidata/normal/__counterpointai.js`, `___counterpoint_user_tunables.js`, `counterpoint.ini`, `__aibehaviordispatch.js` |
 
-Not ported yet: TheMasterCreed's newer Counterpoint changes (fork branch
-`ai/counterpoint-improvements`), the Normal AI's Offensive and Defensive weight sets, Very Easy, and
-the unfinished Heavy AI.
+Not ported yet: the Normal AI's Offensive and Defensive weight sets, Very Easy, and the unfinished
+Heavy AI.
 
 ## Normal
 
@@ -106,6 +105,15 @@ above, with two changes, as upstream's `AiBehavior_Counterpoint` does for a Norm
 
 The planner is in `core/src/counterpoint/`, with upstream's function names and its tunables
 (`___counterpoint_user_tunables.js`) as `Tunables`.
+
+**TheMasterCreed's newer Counterpoint commits**, from fork branch
+[`ai/counterpoint-improvements`](https://github.com/TheMasterCreed/Commander_Wars/tree/ai/counterpoint-improvements)
+(LGPL-3.0), are ported over the merged version, one Rust commit each, and the tunables take that
+branch's values:
+
+- `16e354f7` track confirmed builds: a plan records that its build was executed, and the day's
+  anti-air and indirect counts read only executed builds. Each decision here starts the day's plans
+  afresh, so those counts are zero until the build at hand.
 
 ### Departures from upstream
 

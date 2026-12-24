@@ -631,6 +631,8 @@ pub struct Plan {
     pub rejected: Vec<usize>,
     /// The selected candidate index; upstream's -1 is `None`.
     pub selected: Option<usize>,
+    /// `executed`: the plan's build was confirmed (TheMasterCreed's 16e354f7).
+    pub executed: bool,
     pub complete: bool,
     /// `enemyDistance`, set by `_designateStrategicHolders`; `None` while upstream's is undefined.
     pub enemy_distance: Option<i64>,
