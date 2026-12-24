@@ -10,9 +10,11 @@
 //! classes, transport chances, the score and the weights), [`plans`] (the random stream, factory
 //! build lists, plans, discovery, the roster, rejection, enrichment), [`snapshots`] (probes,
 //! damage profiles, unit snapshots, phantom threats), [`context`] (the planning context, islands,
-//! the ferry context, transport admission, capture targets). Upstream function names are kept in
+//! the ferry context, transport admission, capture targets), [`budget`] (floors, saving, the phase
+//! allocation, borrowing). Upstream function names are kept in
 //! snake case and named in each doc comment.
 
+pub mod budget;
 pub mod combat;
 pub mod context;
 pub mod plans;
@@ -84,3 +86,5 @@ pub fn js_round(value: f64) -> f64 {
 mod tests;
 #[cfg(test)]
 mod tests_b;
+#[cfg(test)]
+mod tests_c1;

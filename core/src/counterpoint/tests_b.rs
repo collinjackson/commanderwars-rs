@@ -24,7 +24,7 @@ use libaw::{fog, sim, State, Unit};
 use serde_json::{json, Map, Value};
 use std::format;
 
-const ME: u32 = 101;
+pub(super) const ME: u32 = 101;
 
 fn js_domain(d: Domain) -> &'static str {
     match d {
@@ -91,7 +91,7 @@ fn mid_game(mut s: State, day: u32) -> State {
     fog::player_view(&s, ME)
 }
 
-fn position(name: &str) -> State {
+pub(super) fn position(name: &str) -> State {
     match name {
         "skirmish" => mid_game(skirmish_day1(), 8),
         "split" => mid_game(split_day1(), 9),
@@ -99,7 +99,7 @@ fn position(name: &str) -> State {
     }
 }
 
-const POSITIONS: [&str; 2] = ["skirmish", "split"];
+pub(super) const POSITIONS: [&str; 2] = ["skirmish", "split"];
 
 /// Row by row, as Commander Wars lists units and buildings.
 fn row_order(mut v: Vec<Pos>) -> Vec<Pos> {
@@ -107,14 +107,14 @@ fn row_order(mut v: Vec<Pos>) -> Vec<Pos> {
     v
 }
 
-struct Inputs<'a> {
-    buildings: Vec<Pos>,
-    units: Vec<&'a Unit>,
-    enemy_units: Vec<&'a Unit>,
-    enemy_buildings: Vec<Pos>,
+pub(super) struct Inputs<'a> {
+    pub(super) buildings: Vec<Pos>,
+    pub(super) units: Vec<&'a Unit>,
+    pub(super) enemy_units: Vec<&'a Unit>,
+    pub(super) enemy_buildings: Vec<Pos>,
 }
 
-fn inputs(s: &State) -> Inputs<'_> {
+pub(super) fn inputs(s: &State) -> Inputs<'_> {
     let mut units: Vec<&Unit> = crate::board::on_map(s).filter(|u| u.owner == ME).collect();
     units.sort_by_key(|u| (u.y, u.x));
     let mut enemy_units: Vec<&Unit> = crate::board::on_map(s).filter(|u| !s.allied(u.owner, ME)).collect();
@@ -154,7 +154,7 @@ fn unit_json(s: &State, u: &Unit) -> Value {
     json!({ "id": u.kind.name(), "x": u.x, "y": u.y, "hp": unit_hp(u), "owner": u.owner, "unitCosts": libaw::sim::owner_price(s, u.owner, u.kind) })
 }
 
-fn fixture(s: &State) -> Value {
+pub(super) fn fixture(s: &State) -> Value {
     let inp = inputs(s);
     let mut units = Map::new();
     let mut chart = Map::new();
@@ -352,7 +352,7 @@ fn dump_stage_b() {
 }
 
 /// Compares JSON values, numbers to 1e-9 relative.
-fn same(path: &str, got: &Value, want: &Value, errors: &mut Vec<String>) {
+pub(super) fn same(path: &str, got: &Value, want: &Value, errors: &mut Vec<String>) {
     match (got, want) {
         (Value::Number(a), Value::Number(b)) => {
             let (a, b) = (a.as_f64().unwrap(), b.as_f64().unwrap());
