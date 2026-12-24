@@ -19,8 +19,10 @@ use super::snapshots::can_capture;
 use super::tunables::Tunables;
 use super::types::*;
 use super::{clamp, finite_number, js_round, whole_count, PLANNER_VALUE_MAX};
+use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 use libaw::actions::Pos;
+use libaw::data::UnitType;
 use libaw::{PlayerId, State};
 
 // ----- the planner state -----
@@ -222,7 +224,7 @@ pub fn is_ground_factory_plan(plan: &Plan) -> bool {
 }
 
 /// `_countCompletedBuilds(plans, flag)`: plans whose confirmed build (`executed`) has the flag
-/// (`isAA` or `isIndirect`).
+/// (`countsTowardAATarget` or `isIndirect`).
 pub fn count_completed_builds(plans: &[Plan], flag: fn(&Candidate) -> bool) -> f64 {
     plans
         .iter()
@@ -234,7 +236,7 @@ pub fn count_completed_builds(plans: &[Plan], flag: fn(&Candidate) -> bool) -> f
 /// or indirect allowance. `None` is upstream's missing `turnTargets`.
 pub fn turn_saturated_skipped(candidate: &Candidate, plans: &[Plan], turn_targets: Option<&TurnTargets>) -> bool {
     let Some(targets) = turn_targets else { return false };
-    if candidate.is_aa && targets.aa_per_turn >= 0.0 && count_completed_builds(plans, |c| c.is_aa) >= targets.aa_per_turn {
+    if candidate.counts_toward_aa_target && targets.aa_per_turn >= 0.0 && count_completed_builds(plans, |c| c.counts_toward_aa_target) >= targets.aa_per_turn {
         return true;
     }
     if candidate.is_indirect && targets.indirect_remaining >= 0.0 && count_completed_builds(plans, |c| c.is_indirect) >= targets.indirect_remaining {
@@ -375,17 +377,38 @@ pub fn candidate_coverage_delta(candidate: &Candidate, threat_index: usize) -> f
     candidate.coverage_profile.iter().find(|e| e.threat_index == threat_index).map_or(0.0, |e| finite_number(e.coverage_delta, 0.0).max(0.0))
 }
 
-/// `_counterCandidateAllowed(context, plan, candidateIndex, budget)`: an enabled, unrejected
-/// candidate within `budget`, no capper while capper builds are off, no pure indirect while
-/// indirects are banned.
-pub fn counter_candidate_allowed(t: &Tunables, ctx: &PlanningContext, plan: &Plan, candidate_index: usize, budget: i64) -> bool {
-    let candidate = &plan.candidates[candidate_index];
-    candidate.enabled
-        && candidate.transaction_cost >= 0
-        && candidate.transaction_cost <= budget
+/// `_counterTurnSaturated(candidate, projected, turnTargets)` (TheMasterCreed's f8855346): the
+/// projection already holds the turn's anti-air or indirect allowance. `None` is upstream's
+/// missing `turnTargets`.
+pub fn counter_turn_saturated(candidate: &Candidate, projected: &ProjectedTurn, turn_targets: Option<&TurnTargets>) -> bool {
+    let Some(targets) = turn_targets else { return false };
+    let completed = projected.completed_build_counts;
+    if candidate.counts_toward_aa_target && targets.aa_per_turn >= 0.0 && completed.ground_aa >= targets.aa_per_turn {
+        return true;
+    }
+    candidate.is_indirect && targets.indirect_remaining >= 0.0 && completed.indirect >= targets.indirect_remaining
+}
+
+/// `_counterCandidateLegal(context, plan, candidateIndex, currentAffordability)`: a priced,
+/// unrejected candidate, no capper while capper builds are off, no pure indirect while indirects
+/// are banned, and enabled (buildable with today's money) or, for a future purchase, legal
+/// ignoring funds.
+pub fn counter_candidate_legal(t: &Tunables, ctx: &PlanningContext, plan: &Plan, candidate_index: usize, current_affordability: bool) -> bool {
+    let Some(candidate) = plan.candidates.get(candidate_index) else { return false };
+    candidate.transaction_cost >= 0
         && !candidate_rejected(plan, candidate_index)
         && (t.capper_builds_allowed() || !candidate.can_capture)
         && (!ctx.ban_indirects || !candidate.is_indirect)
+        && if current_affordability { candidate.enabled } else { candidate.legal_ignoring_funds }
+}
+
+/// `_counterCandidateAllowed(context, plan, candidateIndex, budget, currentAffordability,
+/// projected, turnTargets)`: legal, within `budget` and not saturated.
+#[allow(clippy::too_many_arguments)]
+pub fn counter_candidate_allowed(t: &Tunables, ctx: &PlanningContext, plan: &Plan, candidate_index: usize, budget: i64, current_affordability: bool, projected: &ProjectedTurn, turn_targets: Option<&TurnTargets>) -> bool {
+    counter_candidate_legal(t, ctx, plan, candidate_index, current_affordability)
+        && plan.candidates[candidate_index].transaction_cost <= budget
+        && !counter_turn_saturated(&plan.candidates[candidate_index], projected, turn_targets)
 }
 
 /// `_counterPaidPlanIndexes(context)`: the live paid plans of the batch.
@@ -399,62 +422,129 @@ pub struct CounterPick {
     pub candidate_index: Option<usize>,
     pub utility: f64,
     pub cost: i64,
+    pub order_position: usize,
 }
 
-/// `_counterBestPlanCandidate(context, plan, budget, projected)`: the allowed candidate with the
-/// best utility (the cheaper on a tie).
-pub fn counter_best_plan_candidate(t: &Tunables, ctx: &PlanningContext, plan: &Plan, budget: i64, projected: &ProjectedTurn) -> CounterPick {
-    let mut best = CounterPick { candidate_index: None, utility: 0.0, cost: PLANNER_VALUE_MAX as i64 };
+/// `_counterBestPlanCandidate(context, plan, budget, projected, currentAffordability,
+/// turnTargets)`: the allowed candidate with the best utility (the earlier in the plan's order on
+/// a tie; unordered ones after the order, by index).
+pub fn counter_best_plan_candidate(t: &Tunables, ctx: &PlanningContext, plan: &Plan, budget: i64, projected: &ProjectedTurn, current_affordability: bool, turn_targets: Option<&TurnTargets>) -> CounterPick {
+    let mut best = CounterPick { candidate_index: None, utility: 0.0, cost: PLANNER_VALUE_MAX as i64, order_position: PLANNER_VALUE_MAX as usize };
     for candidate_index in 0..plan.candidates.len() {
-        if !counter_candidate_allowed(t, ctx, plan, candidate_index, budget) {
+        if !counter_candidate_allowed(t, ctx, plan, candidate_index, budget, current_affordability, projected, turn_targets) {
             continue;
         }
         let candidate = &plan.candidates[candidate_index];
         let utility = candidate_utility(t, candidate, Some(plan), projected, candidate.transaction_cost as f64);
-        if utility > best.utility || (utility == best.utility && candidate.transaction_cost < best.cost) {
-            best = CounterPick { candidate_index: Some(candidate_index), utility, cost: candidate.transaction_cost };
+        let order_position = plan.order.iter().position(|&i| i == candidate_index).unwrap_or(plan.candidates.len() + candidate_index);
+        if utility > best.utility || (utility == best.utility && order_position < best.order_position) {
+            best = CounterPick { candidate_index: Some(candidate_index), utility, cost: candidate.transaction_cost, order_position };
         }
     }
     best
 }
 
-/// `_counterLineupOpportunity`'s `{ totalUtility, coverageGain }`.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+/// `_counterLineupOpportunity`'s `{ totalUtility, coverageGain, totalSpent, feasible, lineup }`
+/// (`lineup`: plan key and unit, sorted by upstream's key strings).
+#[derive(Clone, Debug, PartialEq)]
 pub struct CounterOpportunity {
     pub total_utility: f64,
     pub coverage_gain: f64,
+    pub total_spent: i64,
+    pub feasible: bool,
+    pub lineup: Vec<(PlanKey, UnitType)>,
 }
 
-/// `_counterLineupOpportunity(context, surplus, projected, threatIndex, forcedAnswer)`: what the
-/// live paid plans buy this turn, each its best candidate within its floor and a fair share of the
-/// surplus (or the forced answer on its plan), each counted against the projection with the
-/// earlier ones bought: their summed utility and coverage of the threat.
-pub fn counter_lineup_opportunity(t: &Tunables, ctx: &PlanningContext, plans: &[Plan], surplus: i64, projected: &ProjectedTurn, threat_index: usize, forced_answer: Option<&CounterAnswer>) -> CounterOpportunity {
+impl Default for CounterOpportunity {
+    fn default() -> Self {
+        CounterOpportunity { total_utility: 0.0, coverage_gain: 0.0, total_spent: 0, feasible: true, lineup: Vec::new() }
+    }
+}
+
+/// `_counterLineupOpportunity(context, surplus, projected, threatIndex, forcedAnswer, turnTargets)`
+/// (TheMasterCreed's f8855346): the lineup the live paid plans buy from their floors plus the
+/// surplus. A forced answer is bought first on its plan (from what the other plans' floors leave;
+/// legal ignoring funds; the lineup is infeasible if it is not allowed or has no utility); then,
+/// while plans are left, the plan whose best candidate (within what the other unfilled floors
+/// leave) has the best utility buys it (ties: order position, then upstream's plan key string),
+/// each counted against the projection with the earlier picks. Today's lineup (no forced answer)
+/// needs enabled candidates; a future one, legal ones.
+pub fn counter_lineup_opportunity(t: &Tunables, ctx: &PlanningContext, plans: &[Plan], surplus: i64, projected: &ProjectedTurn, threat_index: usize, forced_answer: Option<&CounterAnswer>, turn_targets: Option<&TurnTargets>) -> CounterOpportunity {
     let paid = counter_paid_plan_indexes(plans);
     let mut opportunity = CounterOpportunity::default();
     if paid.is_empty() {
         return opportunity;
     }
-    let n = paid.len() as i64;
-    let fair_surplus = (surplus.max(0) + n - 1) / n;
-    let mut hypothetical = projected.clone();
+    let mut floors: BTreeMap<usize, i64> = BTreeMap::new();
+    let mut remaining_funds = surplus.max(0);
     for &plan_index in &paid {
-        let plan = &plans[plan_index];
-        let selected = match forced_answer {
-            Some(answer) if answer.plan_index == plan_index => {
-                CounterPick { candidate_index: Some(answer.candidate_index), utility: candidate_utility(t, &plan.candidates[answer.candidate_index], Some(plan), &hypothetical, answer.cost as f64), cost: answer.cost }
-            }
-            _ => counter_best_plan_candidate(t, ctx, plan, plan_floor(t, plan) + fair_surplus, &hypothetical),
+        let floor = plan_floor(t, &plans[plan_index]);
+        floors.insert(plan_index, floor);
+        remaining_funds += floor;
+    }
+    let mut hypothetical = projected.clone();
+    let mut forced_plan_index: Option<usize> = None;
+    if let Some(answer) = forced_answer {
+        forced_plan_index = Some(answer.plan_index);
+        let sibling_floors: i64 = paid.iter().filter(|&&p| p != answer.plan_index).map(|p| floors[p]).sum();
+        let forced_budget = (remaining_funds - sibling_floors).max(0);
+        let Some(forced_plan) = plans.get(answer.plan_index) else {
+            opportunity.feasible = false;
+            return opportunity;
         };
-        let Some(candidate_index) = selected.candidate_index else { continue };
-        if selected.utility <= 0.0 {
-            continue;
+        if !counter_candidate_allowed(t, ctx, forced_plan, answer.candidate_index, forced_budget, false, &hypothetical, turn_targets) {
+            opportunity.feasible = false;
+            return opportunity;
         }
-        let candidate = &plan.candidates[candidate_index];
+        let forced_candidate = &forced_plan.candidates[answer.candidate_index];
+        let forced_utility = candidate_utility(t, forced_candidate, Some(forced_plan), &hypothetical, forced_candidate.transaction_cost as f64);
+        if forced_utility <= 0.0 {
+            opportunity.feasible = false;
+            return opportunity;
+        }
+        opportunity.total_utility += forced_utility;
+        opportunity.coverage_gain += candidate_coverage_delta(forced_candidate, threat_index);
+        opportunity.total_spent += forced_candidate.transaction_cost;
+        opportunity.lineup.push((forced_plan.key, forced_candidate.id));
+        remaining_funds -= forced_candidate.transaction_cost;
+        hypothetical = projected_with_candidate(&hypothetical, forced_candidate);
+    }
+    let mut unfilled: Vec<usize> = paid.iter().copied().filter(|&p| Some(p) != forced_plan_index).collect();
+    while !unfilled.is_empty() {
+        let unfilled_floors: i64 = unfilled.iter().map(|p| floors[p]).sum();
+        // (index into unfilled, plan index, pick)
+        let mut global_best: Option<(usize, usize, CounterPick)> = None;
+        for (unfilled_index, &plan_index) in unfilled.iter().enumerate() {
+            let plan = &plans[plan_index];
+            let budget = (remaining_funds - (unfilled_floors - floors[&plan_index])).max(0);
+            let selected = counter_best_plan_candidate(t, ctx, plan, budget, &hypothetical, forced_answer.is_none(), turn_targets);
+            if selected.candidate_index.is_none() || selected.utility <= 0.0 {
+                continue;
+            }
+            let better = match &global_best {
+                None => true,
+                Some((_, best_plan, best)) => {
+                    selected.utility > best.utility
+                        || (selected.utility == best.utility
+                            && (selected.order_position < best.order_position || (selected.order_position == best.order_position && plan_key_string_cmp(plan.key, plans[*best_plan].key) == core::cmp::Ordering::Less)))
+                }
+            };
+            if better {
+                global_best = Some((unfilled_index, plan_index, selected));
+            }
+        }
+        let Some((unfilled_index, plan_index, selected)) = global_best else { break };
+        unfilled.remove(unfilled_index);
+        let plan = &plans[plan_index];
+        let candidate = &plan.candidates[selected.candidate_index.expect("a pick")];
         opportunity.total_utility += selected.utility;
         opportunity.coverage_gain += candidate_coverage_delta(candidate, threat_index);
+        opportunity.total_spent += candidate.transaction_cost;
+        opportunity.lineup.push((plan.key, candidate.id));
+        remaining_funds -= candidate.transaction_cost;
         hypothetical = projected_with_candidate(&hypothetical, candidate);
     }
+    opportunity.lineup.sort_by(|l, r| plan_key_string_cmp(l.0, r.0).then_with(|| threat_key_cmp(l.1, r.1)));
     opportunity
 }
 
@@ -470,11 +560,12 @@ pub struct CounterAnswer {
 }
 
 /// `_futureCounterAnswers(context, threatIndex, surplus, reach, projected, perTurn, turns,
-/// remainingNeed)`: allowed candidates of live paid plans costing more than the surplus and at
-/// most `reach` that add meaningful coverage of the threat (`COVERAGE_QUALITY_DAMAGE`, or what
-/// it still needs), are affordable within `turns` and have positive utility.
+/// remainingNeed, turnTargets)`: candidates of live paid plans, legal ignoring funds, costing more
+/// than the surplus and at most `reach` and not saturated, that add meaningful coverage of the
+/// threat (`COVERAGE_QUALITY_DAMAGE`, or what it still needs), are affordable within `turns` and
+/// have positive utility.
 #[allow(clippy::too_many_arguments)]
-pub fn future_counter_answers(t: &Tunables, ctx: &PlanningContext, plans: &[Plan], threat_index: usize, surplus: i64, reach: i64, projected: &ProjectedTurn, per_turn: i64, turns: f64, remaining_need: f64) -> Vec<CounterAnswer> {
+pub fn future_counter_answers(t: &Tunables, ctx: &PlanningContext, plans: &[Plan], threat_index: usize, surplus: i64, reach: i64, projected: &ProjectedTurn, per_turn: i64, turns: f64, remaining_need: f64, turn_targets: Option<&TurnTargets>) -> Vec<CounterAnswer> {
     let mut answers = Vec::new();
     let meaningful_coverage = remaining_need.min(t.coverage_quality_damage.max(1.0));
     for (plan_index, plan) in plans.iter().enumerate() {
@@ -484,7 +575,7 @@ pub fn future_counter_answers(t: &Tunables, ctx: &PlanningContext, plans: &[Plan
         for candidate_index in 0..plan.candidates.len() {
             let candidate = &plan.candidates[candidate_index];
             let cost = candidate.transaction_cost;
-            if !counter_candidate_allowed(t, ctx, plan, candidate_index, reach) || cost <= surplus {
+            if !counter_candidate_allowed(t, ctx, plan, candidate_index, reach, false, projected, turn_targets) || cost <= surplus {
                 continue;
             }
             let coverage_gain = candidate_coverage_delta(candidate, threat_index);
@@ -498,10 +589,10 @@ pub fn future_counter_answers(t: &Tunables, ctx: &PlanningContext, plans: &[Plan
     answers
 }
 
-/// `_currentCounterOpportunity(context, threatIndex, surplus, projected)`: the lineup this turn
-/// buys.
-pub fn current_counter_opportunity(t: &Tunables, ctx: &PlanningContext, plans: &[Plan], threat_index: usize, surplus: i64, projected: &ProjectedTurn) -> CounterOpportunity {
-    counter_lineup_opportunity(t, ctx, plans, surplus, projected, threat_index, None)
+/// `_currentCounterOpportunity(context, threatIndex, surplus, projected, turnTargets)`: the lineup
+/// this turn buys.
+pub fn current_counter_opportunity(t: &Tunables, ctx: &PlanningContext, plans: &[Plan], threat_index: usize, surplus: i64, projected: &ProjectedTurn, turn_targets: Option<&TurnTargets>) -> CounterOpportunity {
+    counter_lineup_opportunity(t, ctx, plans, surplus, projected, threat_index, None, turn_targets)
 }
 
 /// `_counterUtilityWorthRatio`: `COUNTER_UTILITY_WORTH_RATIO`, else `COUNTER_WORTH_RATIO`.
@@ -509,11 +600,13 @@ pub fn counter_utility_worth_ratio(t: &Tunables) -> f64 {
     if t.counter_utility_worth_ratio.is_finite() { t.counter_utility_worth_ratio } else { t.counter_worth_ratio }
 }
 
-/// `_counterTarget(context, projected, surplus, perTurn, turns)`: for each under-covered threat
-/// of the baseline the current lineup cannot cover, the future answer whose lineup, taxed by
-/// `SAVE_DELAY_UTILITY_TAX` per turn of waiting, beats the current lineup's utility times the
-/// worth ratio by the most (the cheaper on a tie); its cost, 0 without one.
-pub fn counter_target(t: &Tunables, ctx: &PlanningContext, plans: &[Plan], projected: &ProjectedTurn, surplus: i64, per_turn: i64, turns: f64) -> i64 {
+/// `_counterTarget(context, projected, surplus, perTurn, turns, turnTargets)`: for each
+/// under-covered threat of the baseline the current lineup cannot cover, the future answer whose
+/// feasible lineup (with the income of the turns it waits) covers more of it than today's and,
+/// taxed by `SAVE_DELAY_UTILITY_TAX` per turn of waiting, beats today's utility times the worth
+/// ratio by the most (the cheaper on a tie); its cost, 0 without one.
+#[allow(clippy::too_many_arguments)]
+pub fn counter_target(t: &Tunables, ctx: &PlanningContext, plans: &[Plan], projected: &ProjectedTurn, surplus: i64, per_turn: i64, turns: f64, turn_targets: Option<&TurnTargets>) -> i64 {
     let baseline = projected.baseline;
     let reach = surplus + per_turn * libm::floor(turns).max(1.0) as i64;
     let gap_ratio = t.counter_gap_ratio;
@@ -531,17 +624,17 @@ pub fn counter_target(t: &Tunables, ctx: &PlanningContext, plans: &[Plan], proje
             continue;
         }
         let remaining_need = (threat_need - coverage).max(0.0);
-        let current = current_counter_opportunity(t, ctx, plans, threat_index, surplus, projected);
+        let current = current_counter_opportunity(t, ctx, plans, threat_index, surplus, projected, turn_targets);
         if current.coverage_gain >= remaining_need {
             continue;
         }
-        let answers = future_counter_answers(t, ctx, plans, threat_index, surplus, reach, projected, per_turn, turns, remaining_need);
+        let answers = future_counter_answers(t, ctx, plans, threat_index, surplus, reach, projected, per_turn, turns, remaining_need, turn_targets);
         for answer in &answers {
-            let future = counter_lineup_opportunity(t, ctx, plans, surplus, projected, threat_index, Some(answer));
+            let future = counter_lineup_opportunity(t, ctx, plans, surplus + per_turn * answer.turns_needed as i64, projected, threat_index, Some(answer), turn_targets);
             let delayed_utility = future.total_utility / (1.0 + delay_tax * answer.turns_needed);
             let required_utility = current.total_utility * worth_ratio;
             let gain = delayed_utility - required_utility;
-            if future.coverage_gain > 0.0 && gain > 0.0 && (best_cost <= 0 || gain > best_gain || (gain == best_gain && answer.cost < best_cost)) {
+            if future.feasible && future.coverage_gain > current.coverage_gain && gain > 0.0 && (best_cost <= 0 || gain > best_gain || (gain == best_gain && answer.cost < best_cost)) {
                 best_cost = answer.cost;
                 best_gain = gain;
             }
@@ -550,12 +643,12 @@ pub fn counter_target(t: &Tunables, ctx: &PlanningContext, plans: &[Plan], proje
     best_cost
 }
 
-/// `_savingDecision(system, ai, context, projected, funds, day, blockedCount)`: the money to hold
-/// this turn. An urgent ferry outranks a counter; an affordable urgent ferry holds nothing; a turn
-/// with blocked factories never saves for a counter. `plans` is `context.plans`; `income` is
-/// `calcIncome()`.
+/// `_savingDecision(system, ai, context, projected, funds, day, blockedCount, turnTargets)`: the
+/// money to hold this turn. An urgent ferry outranks a counter; an affordable urgent ferry holds
+/// nothing; a turn with blocked factories never saves for a counter. `plans` is `context.plans`;
+/// `income` is `calcIncome()`.
 #[allow(clippy::too_many_arguments)]
-pub fn saving_decision(t: &Tunables, ctx: &PlanningContext, plans: &[Plan], projected: &ProjectedTurn, funds: i64, income: i64, day: i64, blocked_count: i64) -> i64 {
+pub fn saving_decision(t: &Tunables, ctx: &PlanningContext, plans: &[Plan], projected: &ProjectedTurn, funds: i64, income: i64, day: i64, blocked_count: i64, turn_targets: Option<&TurnTargets>) -> i64 {
     let ferry = &ctx.ferry;
     let held = ferry_saving(t, &ctx.roster, ferry, funds, income);
     if held > 0 {
@@ -567,12 +660,13 @@ pub fn saving_decision(t: &Tunables, ctx: &PlanningContext, plans: &[Plan], proj
     if blocked_count > 0 {
         return 0;
     }
-    counter_saving(t, ctx, plans, projected, funds, income, day)
+    counter_saving(t, ctx, plans, projected, funds, income, day, turn_targets)
 }
 
-/// `_counterSaving(system, ai, context, projected, funds, day)`: the hold toward a counter, from
-/// `COUNTER_SAVE_MIN_DAY` on.
-pub fn counter_saving(t: &Tunables, ctx: &PlanningContext, plans: &[Plan], projected: &ProjectedTurn, funds: i64, income: i64, day: i64) -> i64 {
+/// `_counterSaving(system, ai, context, projected, funds, day, turnTargets)`: the hold toward a
+/// counter, from `COUNTER_SAVE_MIN_DAY` on.
+#[allow(clippy::too_many_arguments)]
+pub fn counter_saving(t: &Tunables, ctx: &PlanningContext, plans: &[Plan], projected: &ProjectedTurn, funds: i64, income: i64, day: i64, turn_targets: Option<&TurnTargets>) -> i64 {
     if !t.save_for_counters || (day as f64) < libm::floor(t.counter_save_min_day).max(1.0) {
         return 0;
     }
@@ -581,7 +675,7 @@ pub fn counter_saving(t: &Tunables, ctx: &PlanningContext, plans: &[Plan], proje
         return 0;
     }
     let turns = libm::floor(t.counter_save_max_turns).max(1.0);
-    saving_hold(spare.surplus, spare.per_turn, counter_target(t, ctx, plans, projected, spare.surplus, spare.per_turn, turns), turns)
+    saving_hold(spare.surplus, spare.per_turn, counter_target(t, ctx, plans, projected, spare.surplus, spare.per_turn, turns, turn_targets), turns)
 }
 
 // ----- the phase allocation -----

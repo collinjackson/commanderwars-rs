@@ -99,22 +99,25 @@ fn scenario(s: &State, name: &str, funds: i64, index: u32) -> Value {
     let spare = spare_this_turn(&ctx.roster, funds, income);
     let opportunity: Vec<Value> = (0..baseline.threats.len())
         .map(|i| {
-            let o = current_counter_opportunity(&t, &ctx, &plans, i, spare.surplus, &projected);
+            let o = current_counter_opportunity(&t, &ctx, &plans, i, spare.surplus, &projected, None);
             let remaining = (baseline.threats[i].need - projected.coverage_by_threat[i]).max(0.0);
-            let answers = future_counter_answers(&t, &ctx, &plans, i, spare.surplus, spare.surplus + 2 * spare.per_turn.max(0), &projected, spare.per_turn, 2.0, remaining);
-            json!([o.total_utility, o.coverage_gain, answers.iter().map(|a| json!([a.plan_index, a.candidate_index, a.cost, a.coverage_gain, a.turns_needed, a.utility])).collect::<Vec<_>>()])
+            let answers = future_counter_answers(&t, &ctx, &plans, i, spare.surplus, spare.surplus + 2 * spare.per_turn.max(0), &projected, spare.per_turn, 2.0, remaining, None);
+            json!([o.total_utility, o.coverage_gain, o.total_spent, o.feasible, o.lineup.iter().map(|l| json!([[l.0 .0, l.0 .1], l.1.name()])).collect::<Vec<_>>(), answers.iter().map(|a| json!([a.plan_index, a.candidate_index, a.cost, a.coverage_gain, a.turns_needed, a.utility])).collect::<Vec<_>>()])
         })
         .collect();
-    let saving = [saving_decision(&t, &ctx, &plans, &projected, funds, income, day, blocked.count), saving_decision(&t, &ctx, &plans, &projected, funds, income, day, 0)];
+    let saving = [saving_decision(&t, &ctx, &plans, &projected, funds, income, day, blocked.count, None), saving_decision(&t, &ctx, &plans, &projected, funds, income, day, 0, None)];
     let reach = plan_value_reach(&t, &ctx.roster, funds, income);
-    let counter_targets: Vec<i64> = [1.0, 2.0, 3.0].iter().map(|&turns| counter_target(&t, &ctx, &plans, &projected, spare.surplus, spare.per_turn, turns)).collect();
+    let counter_targets: Vec<i64> = [1.0, 2.0, 3.0].iter().map(|&turns| counter_target(&t, &ctx, &plans, &projected, spare.surplus, spare.per_turn, turns, None)).collect();
+    let saturated = TurnTargets { aa_per_turn: 0.0, indirect_remaining: 0.0 };
+    let counter_target_saturated = counter_target(&t, &ctx, &plans, &projected, spare.surplus, spare.per_turn, 2.0, Some(&saturated));
     let mut out = json!({
         "variant": name, "funds": funds,
         "blocked": [blocked.count, blocked.capper_reserve],
         "spare": [spare.surplus, spare.per_turn],
         "ferrySaving": ferry_saving(&t, &ctx.roster, &ctx.ferry, funds, income),
-        "counterSaving": [counter_saving(&t, &ctx, &plans, &projected, funds, income, day), counter_saving(&t, &ctx, &plans, &projected, funds, income, 1)],
+        "counterSaving": [counter_saving(&t, &ctx, &plans, &projected, funds, income, day, None), counter_saving(&t, &ctx, &plans, &projected, funds, income, 1, None)],
         "counterTarget": counter_targets,
+        "counterTargetSaturated": counter_target_saturated,
         "opportunity": opportunity,
         "saving": saving,
         "reach": reach,
@@ -146,7 +149,7 @@ fn scenario(s: &State, name: &str, funds: i64, index: u32) -> Value {
             }
         }
     }
-    plans[0].selected = plans[0].candidates.iter().position(|c| c.is_aa);
+    plans[0].selected = plans[0].candidates.iter().position(|c| c.counts_toward_aa_target);
     plans[0].strategic_hold = plans.len() == 1;
     let spent = plans[0].reserved_budget / 3;
     complete_plan(&t, &mut plans, 0, spent);

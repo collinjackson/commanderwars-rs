@@ -139,16 +139,18 @@ fn plan_json(p: &Plan) -> Value {
         "borrowed": p.borrowed.iter().map(|b| json!([[b.key.0, b.key.1], b.amount])).collect::<Vec<_>>(),
         "order": p.order, "rejected": p.rejected, "selected": p.selected, "executed": p.executed, "complete": p.complete,
         "candidates": p.candidates.iter().map(|c| json!([c.id.name(), c.ordinal, c.transaction_cost, c.strategic_value, c.enabled,
-            js_domain(c.domain), c.can_capture, c.is_transporter, c.is_aa, c.is_indirect, c.order_score,
-            c.is_direct_combat, c.can_transport_tank, c.base_combat_score,
+            js_domain(c.domain), c.can_capture, c.is_transporter, c.is_aa_specialist, c.counts_toward_aa_target, c.is_indirect,
+            c.legal_ignoring_funds, c.can_transport_tank, c.is_ground_ferry, c.ferry_capacity, c.base_combat_score,
+            c.static_defense_score, c.static_raw_defense_score, c.static_combat_factor,
+            c.offense_profile.iter().map(|e| json!([e.threat_index, e.phantom, e.offensive_contribution])).collect::<Vec<_>>(),
             c.coverage_profile.iter().map(|e| json!([e.threat_index, e.coverage_delta, e.static_weight])).collect::<Vec<_>>(),
             c.air_coverage_delta, c.deployment_turns, c.deployment_known, c.deployment_unreachable,
-            c.indirect_stacked, c.movement, c.intrinsic_mobility_factor, c.purchase_utility, c.turn_one_priority, c.urgent_ferry])).collect::<Vec<_>>(),
+            c.indirect_stacked, c.intrinsic_mobility_factor, c.purchase_utility, c.turn_one_priority, c.urgent_ferry])).collect::<Vec<_>>(),
     })
 }
 
 fn roles_json(r: &RoleCounts) -> Value {
-    json!([r.indirect, r.anti_air, r.direct_combat, r.capture, r.transport])
+    json!([r.indirect])
 }
 
 fn baseline_json(b: &DynamicBaseline) -> Value {
@@ -157,6 +159,7 @@ fn baseline_json(b: &DynamicBaseline) -> Value {
         "fieldedRoles": roles_json(&b.fielded_roles),
         "threats": b.threats.iter().map(|t| json!([t.id.name(), t.need, t.base_coverage, t.is_air_threat])).collect::<Vec<_>>(),
         "baseAirCoverage": b.base_air_coverage, "airNeed": b.air_need, "attackAirShare": b.attack_air_share,
+        "tankFerryTanks": b.tank_ferry_tanks, "tankFerryCapacity": b.tank_ferry_capacity,
     })
 }
 

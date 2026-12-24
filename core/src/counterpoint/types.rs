@@ -296,8 +296,7 @@ pub trait UnitView {
 }
 
 /// A plan candidate read as a unit, as `_netDamageWeights` reads the candidates handed to it since
-/// TheMasterCreed's 047e10cd: its own fields only (no snapshot fields, so no damage tables; its
-/// movement since 681d94ff).
+/// TheMasterCreed's 047e10cd: its own fields only (no snapshot fields, so no damage tables).
 impl UnitView for Candidate {
     fn id(&self) -> UnitType {
         self.id
@@ -311,8 +310,9 @@ impl UnitView for Candidate {
     fn raw_strategic_value(&self) -> f64 {
         self.strategic_value as f64
     }
+    /// Candidates carry no movement since TheMasterCreed's f8855346.
     fn movement(&self) -> f64 {
-        self.movement
+        0.0
     }
     fn min_range(&self) -> f64 {
         1.0
@@ -654,20 +654,32 @@ pub struct Candidate {
     pub domain: Domain,
     pub can_capture: bool,
     pub is_transporter: bool,
-    pub is_aa: bool,
+    /// `isAASpecialist` (TheMasterCreed's f8855346; `isAA` before).
+    pub is_aa_specialist: bool,
+    /// `countsTowardAATarget`: `_countsAsAntiAir` of the snapshot.
+    pub counts_toward_aa_target: bool,
     pub is_indirect: bool,
-    /// `isDirectCombat`: a direct channel and an attack (TheMasterCreed's 047e10cd).
-    pub is_direct_combat: bool,
+    /// `legalIgnoringFunds`: the factory lists it, whatever the treasury (f8855346).
+    pub legal_ignoring_funds: bool,
     /// `canTransportTank` (`_isTankCapableTransport` of the snapshot).
     pub can_transport_tank: bool,
+    /// `isGroundFerry`: on an island map, a transport that carries a buildable ground unit.
+    pub is_ground_ferry: bool,
+    /// `ferryCapacity`: a tank ferry's loading places, else 0.
+    pub ferry_capacity: f64,
     /// `indirectStacked`: a pure indirect without a range bonus (TheMasterCreed's 681d94ff).
     pub indirect_stacked: bool,
-    /// `movement`: the snapshot's movement.
-    pub movement: f64,
     /// `intrinsicMobilityFactor` against the context's mobility reference.
     pub intrinsic_mobility_factor: f64,
     /// `baseCombatScore`: `_evaluateStaticCombat`'s score, clamped to the planner's value range.
     pub base_combat_score: f64,
+    /// `staticDefenseScore`, `staticRawDefenseScore`, `staticCombatFactor`: the static score's
+    /// components (f8855346).
+    pub static_defense_score: f64,
+    pub static_raw_defense_score: f64,
+    pub static_combat_factor: f64,
+    /// `offenseProfile` (`_compactOffenseProfile`).
+    pub offense_profile: Vec<OffenseEntry>,
     /// `coverageProfile` (`_compactCoverageProfile`).
     pub coverage_profile: Vec<CoverageEntry>,
     /// `airCoverageDelta`: what one of these adds to the anti-air coverage.
@@ -686,8 +698,15 @@ pub struct Candidate {
     pub score_data: Option<UnitSnapshot>,
     /// `planIndex`: its index in the plan's candidates, once enriched.
     pub plan_index: Option<usize>,
-    /// `orderScore`, once scored.
-    pub order_score: Option<i64>,
+}
+
+/// One entry of a candidate's `offenseProfile` (TheMasterCreed's f8855346): a threat (index in
+/// the context's static threats), whether a phantom, and the candidate's offensive contribution.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct OffenseEntry {
+    pub threat_index: usize,
+    pub phantom: bool,
+    pub offensive_contribution: f64,
 }
 
 /// One entry of a candidate's `coverageProfile`: a threat (by its index in the context's
@@ -698,6 +717,13 @@ pub struct CoverageEntry {
     pub threat_index: usize,
     pub coverage_delta: f64,
     pub static_weight: f64,
+}
+
+/// Upstream's comparison of two plan keys as strings (`_planKey`: `x + "," + y + ":" + actionId`,
+/// the same action for every plan here).
+pub fn plan_key_string_cmp(left: PlanKey, right: PlanKey) -> core::cmp::Ordering {
+    let key = |k: PlanKey| alloc::format!("{},{}:", k.0, k.1);
+    key(left).as_bytes().cmp(key(right).as_bytes())
 }
 
 /// Upstream's comparison of the threat keys `"#" + id` (TheMasterCreed's 681d94ff): by
@@ -719,11 +745,8 @@ pub struct StaticThreatRecord {
 /// `_roleCounts`' result: units per role.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct RoleCounts {
+    /// Only the indirect count since TheMasterCreed's f8855346.
     pub indirect: f64,
-    pub anti_air: f64,
-    pub direct_combat: f64,
-    pub capture: f64,
-    pub transport: f64,
 }
 
 /// `dynamicBaseline` (TheMasterCreed's 681d94ff): the day's fielded army and threats, taken from
@@ -737,6 +760,9 @@ pub struct DynamicBaseline {
     pub base_air_coverage: f64,
     pub air_need: f64,
     pub attack_air_share: f64,
+    /// `tankFerryTanks`, `tankFerryCapacity`: the context's tank ferry stats (f8855346).
+    pub tank_ferry_tanks: f64,
+    pub tank_ferry_capacity: f64,
 }
 
 /// One `{ key, amount }` entry of a plan's `borrowed` list.
@@ -793,8 +819,6 @@ pub struct PlanningContext {
     pub enemy_composition: Vec<CompositionEntry>,
     pub own_composition: Vec<CompositionEntry>,
     pub own_snapshots: Vec<UnitSnapshot>,
-    /// `_ownCounts`: own units per type.
-    pub own_counts: UnitTable,
     /// `_computeOwnCoverage`, by enemy entry key.
     pub own_coverage: BTreeMap<UnitKey, f64>,
     /// `_computeAirCoverage`.
@@ -830,6 +854,9 @@ pub struct PlanningContext {
     pub deployment_tiles: usize,
     /// `deploymentQueries`: fresh path queries so far.
     pub deployment_queries: usize,
+    /// `deploymentBudgetExhausted`: a query was refused for the cap in this scoring pass
+    /// (TheMasterCreed's f8855346).
+    pub deployment_budget_exhausted: bool,
     /// `deploymentCache`.
     pub deployment_cache: BTreeMap<super::deployment::DeploymentKey, i64>,
     /// `deploymentTargetCache`: per factory and enemy type, the nearest such enemy.
@@ -840,24 +867,18 @@ impl PlanningContext {
     /// `_scoreContext(context)`: the fields scoring reads.
     pub fn score_context(&self) -> ScoreContext<'_> {
         ScoreContext {
-            own_counts: &self.own_counts,
-            own_coverage: &self.own_coverage,
-            own_air_coverage: self.own_air_coverage,
             threat_profile: Some(&self.threat_profile),
             phantom_threats: &self.phantom_threats,
-            phantom_coverage: &self.phantom_coverage,
             phantom_air_present: self.phantom_air_present,
             indirect_range_deltas: &self.indirect_range_deltas,
             ban_indirects: self.ban_indirects,
-            tank_ferry_stats: self.tank_ferry_stats,
             ground_carriers: &self.ground_carriers,
             island_mode: self.island_mode,
-            mobility_reference: self.mobility_reference,
+            mobility_reference: 0.0,
         }
     }
 }
 
-static EMPTY_KEYED: BTreeMap<UnitKey, f64> = BTreeMap::new();
 static ZERO: UnitTable = ZERO_TABLE;
 static NONE: UnitFlags = NO_FLAGS;
 
@@ -866,17 +887,12 @@ static NONE: UnitFlags = NO_FLAGS;
 /// `mobilityReference` into it.
 #[derive(Clone, Copy, Debug)]
 pub struct ScoreContext<'a> {
-    pub own_counts: &'a UnitTable,
-    pub own_coverage: &'a BTreeMap<UnitKey, f64>,
-    pub own_air_coverage: f64,
     /// `None`: scoring analyzes the enemy list it is given.
     pub threat_profile: Option<&'a ThreatProfile>,
     pub phantom_threats: &'a [UnitSnapshot],
-    pub phantom_coverage: &'a BTreeMap<UnitKey, f64>,
     pub phantom_air_present: bool,
     pub indirect_range_deltas: &'a UnitTable,
     pub ban_indirects: bool,
-    pub tank_ferry_stats: TankFerryStats,
     pub ground_carriers: &'a UnitFlags,
     pub island_mode: bool,
     /// Upstream's `mobilityReference`, 0 when unset.
@@ -887,16 +903,11 @@ impl ScoreContext<'static> {
     /// Upstream's `context || {}`: nothing known.
     pub fn empty() -> ScoreContext<'static> {
         ScoreContext {
-            own_counts: &ZERO,
-            own_coverage: &EMPTY_KEYED,
-            own_air_coverage: 0.0,
             threat_profile: None,
             phantom_threats: &[],
-            phantom_coverage: &EMPTY_KEYED,
             phantom_air_present: false,
             indirect_range_deltas: &ZERO,
             ban_indirects: false,
-            tank_ferry_stats: TankFerryStats { tanks: 0.0, tank_trans: 0.0, capacity: 0.0 },
             ground_carriers: &NONE,
             island_mode: false,
             mobility_reference: 0.0,

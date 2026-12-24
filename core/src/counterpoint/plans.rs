@@ -218,6 +218,9 @@ pub struct ProductionActionData {
     pub strategic_values: Vec<i64>,
     /// Affordable with the owner's funds.
     pub enabled_list: Vec<bool>,
+    /// `getLegalIgnoringFundsList()` (TheMasterCreed's f8855346): buildable whatever the funds;
+    /// his `ACTION_BUILD_UNITS` marks every listed unit so.
+    pub legal_ignoring_funds_list: Vec<bool>,
 }
 
 /// `SimpleProductionSystem::getProductionActionData(building, ACTION_BUILD_UNITS)`: `None` unless
@@ -237,7 +240,8 @@ pub fn production_action_data(s: &State, me: PlayerId, at: Pos) -> Option<Produc
     let strategic_values = list.iter().map(|&(k, c)| if c == 0 { tables().unit(k).cost as i64 } else { c }).collect();
     let enabled_list: Vec<bool> = transaction_costs.iter().map(|&c| c <= funds).collect();
     let action_available = s.unit_at(at.0, at.1).is_none() && !libaw::rules::at_unit_limit(s, me) && enabled_list.iter().any(|&e| e);
-    Some(ProductionActionData { x: at.0, y: at.1, action_id: ACTION_BUILD_UNITS, action_available, unit_ids, transaction_costs, strategic_values, enabled_list })
+    let legal_ignoring_funds_list = alloc::vec![true; enabled_list.len()];
+    Some(ProductionActionData { x: at.0, y: at.1, action_id: ACTION_BUILD_UNITS, action_available, unit_ids, transaction_costs, strategic_values, enabled_list, legal_ignoring_funds_list })
 }
 
 // ----- candidates and plans -----
@@ -257,17 +261,23 @@ pub fn copy_production_candidates(t: &Tunables, data: &ProductionActionData) -> 
             transaction_cost: data.transaction_costs[index],
             strategic_value: data.strategic_values[index].max(1),
             enabled: data.enabled_list[index],
+            legal_ignoring_funds: data.legal_ignoring_funds_list.get(index).copied().unwrap_or(data.enabled_list[index]),
             domain: Domain::Unknown,
             can_capture: false,
             is_transporter: false,
-            is_aa: false,
+            is_aa_specialist: false,
+            counts_toward_aa_target: false,
             is_indirect: false,
-            is_direct_combat: false,
             can_transport_tank: false,
+            is_ground_ferry: false,
+            ferry_capacity: 0.0,
             indirect_stacked: false,
-            movement: 0.0,
             intrinsic_mobility_factor: 1.0,
             base_combat_score: 0.0,
+            static_defense_score: 0.0,
+            static_raw_defense_score: 0.0,
+            static_combat_factor: 1.0,
+            offense_profile: Vec::new(),
             coverage_profile: Vec::new(),
             air_coverage_delta: 0.0,
             deployment_turns: 0.0,
@@ -278,7 +288,6 @@ pub fn copy_production_candidates(t: &Tunables, data: &ProductionActionData) -> 
             urgent_ferry: false,
             score_data: None,
             plan_index: None,
-            order_score: None,
         });
     }
     candidates

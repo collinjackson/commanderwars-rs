@@ -282,12 +282,8 @@ fn results(s: &State) -> Value {
             cheapest.insert(k.name().into(), json!(c));
         }
     }
-    let mut own_counts = Map::new();
     let mut deltas = Map::new();
     for k in U::ALL {
-        if ctx.own_counts[k as usize] != 0.0 {
-            own_counts.insert(k.name().into(), json!(ctx.own_counts[k as usize]));
-        }
         if ctx.indirect_range_deltas[k as usize] != 0.0 {
             deltas.insert(k.name().into(), json!(ctx.indirect_range_deltas[k as usize]));
         }
@@ -311,7 +307,6 @@ fn results(s: &State) -> Value {
         "own": ctx.own_snapshots.iter().map(digest).collect::<Vec<_>>(),
         "enemyComposition": composition(&ctx.enemy_composition),
         "ownComposition": composition(&ctx.own_composition),
-        "ownCounts": own_counts,
         "ownCoverage": ctx.enemy_composition.iter().map(|e| ctx.own_coverage.get(&e.unit_key()).copied().unwrap_or(0.0)).collect::<Vec<_>>(),
         "ownAirCoverage": ctx.own_air_coverage,
         "threatProfile": { "airShare": ctx.threat_profile.air_share, "attackAirShare": ctx.threat_profile.attack_air_share,

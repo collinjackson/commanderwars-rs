@@ -32,41 +32,40 @@ use libaw::{PlayerId, State, Unit};
 
 // ----- scoring -----
 
-/// `_setCandidateOrderScore(candidate, context)`: the candidate's static combat evaluation
-/// (`baseCombatScore`, `coverageProfile`, `airCoverageDelta`, TheMasterCreed's 047e10cd) and its
-/// order score, the dynamic score rounded (a negative score never rounds to 0) and clamped.
-pub fn set_candidate_order_score(t: &Tunables, candidate: &mut Candidate, context: &PlanningContext) {
+/// `_setCandidateStaticScore(candidate, context)` (`_setCandidateOrderScore` before
+/// TheMasterCreed's f8855346, which dropped the order score): the candidate's static combat
+/// evaluation, its score and components (`baseCombatScore`, `staticDefenseScore`,
+/// `staticRawDefenseScore`, `staticCombatFactor`), its offense and coverage profiles and its
+/// anti-air coverage.
+pub fn set_candidate_static_score(t: &Tunables, candidate: &mut Candidate, context: &PlanningContext) {
     let score_context = context.score_context();
-    // `_evaluateStaticCombat(undefined, ...)` is empty; upstream's dynamic score of a missing
-    // snapshot would throw, so it reads 0 here (every scored candidate has its snapshot).
+    // `_evaluateStaticCombat(undefined, ...)` is empty (every scored candidate has its snapshot).
     let evaluation = match candidate.score_data.as_ref() {
         Some(data) => evaluate_static_combat(t, data, &context.enemy_composition, &score_context),
         None => StaticEvaluation::default(),
     };
     candidate.base_combat_score = clamp(finite_number(evaluation.base_combat_score, 0.0), -PLANNER_VALUE_MAX, PLANNER_VALUE_MAX);
+    candidate.static_defense_score = clamp(finite_number(evaluation.static_defense_score, 0.0), 0.0, PLANNER_VALUE_MAX);
+    candidate.static_raw_defense_score = clamp(finite_number(evaluation.static_raw_defense_score, 0.0), 0.0, PLANNER_VALUE_MAX);
+    candidate.static_combat_factor = t.safe_factor(evaluation.static_combat_factor);
+    candidate.offense_profile = compact_offense_profile(t, &evaluation, &context.static_threat_indexes);
     candidate.coverage_profile = compact_coverage_profile(t, &evaluation, &context.static_threat_indexes);
     candidate.air_coverage_delta = clamp(finite_number(evaluation.air_coverage_delta, 0.0), 0.0, PLANNER_VALUE_MAX);
-    let raw = match candidate.score_data.as_ref() {
-        Some(data) => legacy_dynamic_combat_score(t, data, &evaluation, &score_context),
-        None => 0.0,
-    };
-    let mut rounded = js_round(raw);
-    if raw < 0.0 && rounded == 0.0 {
-        rounded = -1.0;
-    }
-    candidate.order_score = Some(clamp(rounded, -PLANNER_VALUE_MAX, PLANNER_VALUE_MAX) as i64);
 }
 
 /// `_scorePlanCandidates(plans, context, turn, projected)`: sets the context's mobility reference
-/// (the median movement of every candidate's snapshot, TheMasterCreed's 681d94ff), marks
-/// anti-air, indirect, direct-combat and tank-ferry candidates, day 1's priority cappers and
-/// urgent ferry hulls (TheMasterCreed's e7ace903), their movement, indirect stacking and intrinsic
-/// mobility, scores every live candidate (day 1's cappers excepted), estimates its deployment
-/// time (29a2ba88; `deployment` is upstream's `deploymentSystem`) and sets its
-/// marginal purchase utility against the turn's projection.
+/// (the median movement of every candidate's snapshot, TheMasterCreed's 681d94ff); marks each
+/// live candidate's anti-air roles, indirects, tank ferries and island ground ferries with their
+/// capacity, day 1's priority cappers and urgent ferry hulls (e7ace903), indirect stacking and
+/// intrinsic mobility; sets its static score (day 1's cappers excepted) and estimates its
+/// deployment time (29a2ba88; `deployment` is upstream's `deploymentSystem`). If the deployment
+/// query budget ran out, no candidate keeps an estimate (f8855346), so every candidate is valued
+/// alike; then each gets its marginal purchase utility against the turn's projection.
 pub fn score_plan_candidates(t: &Tunables, plans: &mut [Plan], context: &mut PlanningContext, turn: i64, projected: &ProjectedTurn, deployment: Option<&DeploymentSystem>) {
     let scoring: Vec<&UnitSnapshot> = plans.iter().flat_map(|p| p.candidates.iter()).filter_map(|c| c.score_data.as_ref()).collect();
     context.mobility_reference = median_movement(&scoring);
+    context.deployment_budget_exhausted = false;
+    let mut evaluated: Vec<(usize, usize)> = Vec::new();
     for plan_index in 0..plans.len() {
         let ferry_dock = context.ferry.urgent && context.ferry.plans.contains(&plans[plan_index].key);
         for index in 0..plans[plan_index].candidates.len() {
@@ -74,25 +73,42 @@ pub fn score_plan_candidates(t: &Tunables, plans: &mut [Plan], context: &mut Pla
                 continue;
             }
             let candidate = &mut plans[plan_index].candidates[index];
+            let data = candidate.score_data.as_ref();
+            candidate.is_aa_specialist = data.is_some_and(|d| is_aa_specialist(t, d));
+            candidate.counts_toward_aa_target = data.is_some_and(|d| counts_as_anti_air(t, d));
+            candidate.is_indirect = data.is_some_and(is_pure_indirect);
+            candidate.can_transport_tank = data.is_some_and(is_tank_capable_transport);
+            candidate.is_ground_ferry = data.is_some() && context.island_mode && candidate.is_transporter && read_flag(&context.ground_carriers, candidate.id);
+            candidate.ferry_capacity = match data {
+                Some(d) if candidate.is_ground_ferry && candidate.can_transport_tank => whole_count(d.loading_place).max(1.0),
+                _ => 0.0,
+            };
             candidate.turn_one_priority = turn <= 1 && t.turn1_force_cappers && candidate.can_capture;
             candidate.urgent_ferry = ferry_dock && candidate.is_transporter && context.ferry.needed.get(candidate.domain) && read_flag(&context.ground_carriers, candidate.id);
-            candidate.is_aa = candidate.score_data.as_ref().is_some_and(|d| counts_as_anti_air(t, d));
-            candidate.is_indirect = candidate.score_data.as_ref().is_some_and(is_pure_indirect);
-            candidate.is_direct_combat = candidate.score_data.as_ref().is_some_and(|d| has_direct_channel(d) && has_attack_capability(d));
-            candidate.can_transport_tank = candidate.score_data.as_ref().is_some_and(is_tank_capable_transport);
-            candidate.movement = candidate.score_data.as_ref().map_or(0.0, |d| d.movement.max(0.0));
+            let movement = data.map_or(0.0, |d| d.movement.max(0.0));
             candidate.indirect_stacked = candidate.is_indirect && context.indirect_range_deltas[candidate.id as usize] < 1.0;
-            let mobility_movement = if candidate.domain == Domain::Air { candidate.movement * t.mobility_air_reach_bonus } else { candidate.movement };
+            let mobility_movement = if candidate.domain == Domain::Air { movement * t.mobility_air_reach_bonus } else { movement };
             candidate.intrinsic_mobility_factor = intrinsic_mobility_factor(t, mobility_movement, context.mobility_reference);
             if !(turn <= 1 && candidate.can_capture) {
-                set_candidate_order_score(t, candidate, context);
+                set_candidate_static_score(t, candidate, context);
             }
             let factory = (plans[plan_index].x, plans[plan_index].y);
             estimate_candidate_deployment(t, deployment, &mut plans[plan_index].candidates[index], factory, context);
-            let candidate = &plans[plan_index].candidates[index];
-            let marginal = evaluate_marginal_purchase(t, candidate, Some(&plans[plan_index]), projected, candidate.transaction_cost as f64);
-            plans[plan_index].candidates[index].purchase_utility = clamp(finite_number(marginal.purchase_utility, 0.0), -PLANNER_VALUE_MAX, PLANNER_VALUE_MAX);
+            evaluated.push((plan_index, index));
         }
+    }
+    if context.deployment_budget_exhausted {
+        for &(plan_index, index) in &evaluated {
+            let candidate = &mut plans[plan_index].candidates[index];
+            candidate.deployment_turns = 0.0;
+            candidate.deployment_known = false;
+            candidate.deployment_unreachable = false;
+        }
+    }
+    for &(plan_index, index) in &evaluated {
+        let candidate = &plans[plan_index].candidates[index];
+        let marginal = evaluate_marginal_purchase(t, candidate, Some(&plans[plan_index]), projected, candidate.transaction_cost as f64);
+        plans[plan_index].candidates[index].purchase_utility = clamp(finite_number(marginal.purchase_utility, 0.0), -PLANNER_VALUE_MAX, PLANNER_VALUE_MAX);
     }
 }
 
@@ -101,8 +117,8 @@ pub fn enemy_air_threat_count(enemy_composition: &[CompositionEntry]) -> f64 {
     enemy_composition.iter().filter(|e| is_air_threat(*e)).map(|e| e.count.max(0.0)).sum()
 }
 
-/// `_ownAACount(ownComposition)`.
-pub fn own_aa_count(t: &Tunables, own_composition: &[CompositionEntry]) -> f64 {
+/// `_ownGroundAACount(ownComposition)`.
+pub fn own_ground_aa_count(t: &Tunables, own_composition: &[CompositionEntry]) -> f64 {
     own_composition.iter().filter(|o| counts_as_anti_air(t, *o)).map(|o| o.count.max(0.0)).sum()
 }
 
@@ -113,7 +129,7 @@ pub fn compute_turn_targets(t: &Tunables, context: &PlanningContext) -> TurnTarg
     let ratio = AA_TARGET_RATIO_FLOOR.max(t.aa_enemy_air_per_unit);
     let mut aa_per_turn = -1.0;
     if air_units > 0.0 {
-        aa_per_turn = (1.0f64.max(js_round(air_units / ratio)) - own_aa_count(t, &context.own_composition)).max(0.0);
+        aa_per_turn = (1.0f64.max(js_round(air_units / ratio)) - own_ground_aa_count(t, &context.own_composition)).max(0.0);
     }
     let cap = t.max_indirect_units;
     let indirect_exempt = t.max_indirect_ignore_indirect_co && context.indirect_co;
@@ -422,31 +438,33 @@ pub fn production_lineup_score(t: &Tunables, plans: &[Plan], plan_index: usize, 
 
 /// `_opportunityAwareCandidate(state, planIndex, candidateIndexes, projected, turnTargets)`: the
 /// best of the candidates, by lineup score (an ordinary plan neither holding nor borrowing, with
-/// `RECYCLE_UNUSED_BUDGET`) or else by purchase utility; ties go to the earlier in the plan's
-/// order, then the cheaper. `candidate_indexes` is not empty.
+/// `RECYCLE_UNUSED_BUDGET`) or else by purchase utility; ties go to the higher utility, then the
+/// cheaper, then the earlier in the plan's order (TheMasterCreed's f8855346). `candidate_indexes`
+/// is not empty.
 pub fn opportunity_aware_candidate(t: &Tunables, plans: &[Plan], plan_index: usize, candidate_indexes: &[usize], projected: &ProjectedTurn, turn_targets: Option<&TurnTargets>) -> usize {
     let plan = &plans[plan_index];
     let compare_lineups = plan.phase == Phase::Ordinary && !plan.strategic_hold && !plan.allow_capper_borrow && t.recycle_unused_budget;
     let mut best_index: Option<usize> = None;
     let mut best_score = -PLANNER_VALUE_MAX;
+    let mut best_utility = -PLANNER_VALUE_MAX;
     for &candidate_index in candidate_indexes {
         let candidate = &plan.candidates[candidate_index];
-        let score = if compare_lineups {
-            production_lineup_score(t, plans, plan_index, candidate_index, candidate.transaction_cost, projected, turn_targets)
-        } else {
-            finite_number(candidate.purchase_utility, 0.0)
-        };
+        let utility = finite_number(candidate.purchase_utility, 0.0);
+        let score = if compare_lineups { production_lineup_score(t, plans, plan_index, candidate_index, candidate.transaction_cost, projected, turn_targets) } else { utility };
         let better = match best_index {
             None => true,
             Some(best) => {
-                let position = plan_order_position(plan, candidate_index);
-                let best_position = plan_order_position(plan, best);
-                score > best_score || (score == best_score && (position < best_position || (position == best_position && candidate.transaction_cost < plan.candidates[best].transaction_cost)))
+                let best_cost = plan.candidates[best].transaction_cost;
+                score > best_score
+                    || (score == best_score
+                        && (utility > best_utility
+                            || (utility == best_utility && (candidate.transaction_cost < best_cost || (candidate.transaction_cost == best_cost && plan_order_position(plan, candidate_index) < plan_order_position(plan, best))))))
             }
         };
         if better {
             best_index = Some(candidate_index);
             best_score = score;
+            best_utility = utility;
         }
     }
     best_index.expect("opportunity_aware_candidate needs a candidate")
@@ -708,9 +726,9 @@ pub fn rescan_freed_factories(t: &Tunables, inp: &PhaseInputs, islands: &mut Isl
 
 /// `_preparePlans(system, ai, plans, buildings, units, enemyUnits, enemyBuildings, map, state,
 /// phase)`: bounds the batch by `MAX_PLAN_COUNT` and `MAX_TOTAL_PLAN_CANDIDATES`, builds the
-/// planning context, designates holders, scores, decides the saving hold against the turn's
-/// projection (first ordinary batch; after the scoring since TheMasterCreed's e7ace903), sets the turn targets (first batch of the day), allocates the budgets, orders each live plan
-/// and adds the batch to the state.
+/// planning context, designates holders, sets the turn targets (first batch of the day), scores,
+/// decides the saving hold against the turn's projection and targets (first ordinary batch),
+/// allocates the budgets, orders each live plan and adds the batch to the state.
 pub fn prepare_plans(t: &Tunables, inp: &PhaseInputs, islands: &mut IslandMaps, plans: Vec<Plan>, state: &mut PlannerState, rng: &mut PlannerRng, phase: Phase) {
     let s = inp.s;
     let room = t.plan_count_limit().saturating_sub(state.plans.len());
@@ -743,6 +761,10 @@ pub fn prepare_plans(t: &Tunables, inp: &PhaseInputs, islands: &mut IslandMaps, 
     let income = calc_income(s, inp.me);
     let available = (funds - blocked.capper_reserve - strategic_held_funds(&state.plans)).max(0);
     designate_strategic_holders(t, &mut plans, inp.enemy_units, if ordinary_phase { blocked.count } else { 0 });
+    // Set before the scoring since TheMasterCreed's f8855346, so the saving decision reads them.
+    if !state.special_prepared && !state.ordinary_prepared {
+        state.turn_targets = compute_turn_targets(t, &context);
+    }
     let day = s.day as i64;
     {
         let projected = projected_turn_context(state.dynamic_baseline.as_ref().expect("the baseline is set"), &state.plans);
@@ -750,11 +772,8 @@ pub fn prepare_plans(t: &Tunables, inp: &PhaseInputs, islands: &mut IslandMaps, 
         // Preserve the first hold decision after spending changes the treasury.
         if ordinary_phase && !state.ordinary_prepared {
             // Raw funds: the roster's floor total already covers every facility's capturer bill.
-            state.held_funds = saving_decision(t, &context, &plans, &projected, funds, income, state.day, blocked.count);
+            state.held_funds = saving_decision(t, &context, &plans, &projected, funds, income, state.day, blocked.count, Some(&state.turn_targets));
         }
-    }
-    if !state.special_prepared && !state.ordinary_prepared {
-        state.turn_targets = compute_turn_targets(t, &context);
     }
     let spendable = (available - finite_number(state.held_funds as f64, 0.0).max(0.0) as i64).max(0);
     let reach = plan_value_reach(t, &context.roster, spendable, income);
@@ -812,6 +831,7 @@ pub fn update_plan_from_action_data(t: &Tunables, plan: &mut Plan, data: Option<
     let Some(data) = data else {
         for candidate in plan.candidates.iter_mut() {
             candidate.enabled = false;
+            candidate.legal_ignoring_funds = false;
             candidate.transaction_cost = -1;
         }
         refresh_plan_cost_kinds(plan);
@@ -822,12 +842,14 @@ pub fn update_plan_from_action_data(t: &Tunables, plan: &mut Plan, data: Option<
         match live.iter().find(|l| l.id == candidate.id && l.ordinal == candidate.ordinal) {
             None => {
                 candidate.enabled = false;
+                candidate.legal_ignoring_funds = false;
                 candidate.transaction_cost = -1;
             }
             Some(l) => {
                 candidate.transaction_cost = l.transaction_cost;
                 candidate.strategic_value = l.strategic_value;
                 candidate.enabled = l.enabled;
+                candidate.legal_ignoring_funds = l.legal_ignoring_funds;
             }
         }
     }

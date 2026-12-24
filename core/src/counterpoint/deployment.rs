@@ -62,9 +62,11 @@ pub(crate) fn dummy_unit(me: PlayerId, kind: UnitType, at: Pos) -> Unit {
 /// `SimpleProductionSystem::estimateCounterpointDeploymentTurns(startX, startY, unitId, targetX,
 /// targetY, effectiveMinRange, effectiveMaxRange, pureIndirect, maxExpandedNodes)`: Dijkstra from
 /// the factory over the unit's movement costs, expanding at most `max_expanded_nodes` tiles, to
-/// the first tile whose distance to the target is within the band; the turns that path takes at
-/// the unit's movement (an indirect that cannot move and fire, which is every AWBW indirect,
-/// takes one more unless it starts in band). 1 when the start is in band; `DEPLOYMENT_UNKNOWN`
+/// the first tile whose distance to the target is within the band; the turns that path takes.
+/// Since TheMasterCreed's f8855346 the search counts whole turns: a cost is `turn * (movement +
+/// 1) + spent`, a step that does not fit in this turn's movement starts the next, and a tile
+/// costing more than the movement is impassable. An indirect that cannot move and fire (every
+/// AWBW indirect) takes one more turn unless it fires from the factory. 1 when the start is in band; `DEPLOYMENT_UNKNOWN`
 /// when the search hits its limit or the input is bad; `DEPLOYMENT_UNREACHABLE` when no tile in
 /// band can be reached.
 #[allow(clippy::too_many_arguments)]
@@ -95,6 +97,7 @@ pub fn estimate_counterpoint_deployment_turns(s: &State, me: PlayerId, start: Po
         return DEPLOYMENT_UNKNOWN;
     }
     let node_limit = max_expanded_nodes.min(tile_count);
+    let movement_span = movement_points + 1;
     let mut distances = alloc::vec![i64::MAX; tile_count];
     // Lowest cost first, then the lowest index, as upstream's priority queue.
     let mut pending: BinaryHeap<Reverse<(i64, usize)>> = BinaryHeap::new();
@@ -114,8 +117,8 @@ pub fn estimate_counterpoint_deployment_turns(s: &State, me: PlayerId, start: Po
         let x = index as i64 % width;
         let y = index as i64 / width;
         if in_firing_band(x, y) {
-            let mut turns = 1.max((cost + movement_points - 1) / movement_points);
-            if pure_indirect && cost > 0 && !can_move_and_fire {
+            let mut turns = cost / movement_span + 1;
+            if pure_indirect && index != start_index && !can_move_and_fire {
                 turns += 1;
             }
             return turns.min(i32::MAX as i64);
@@ -126,7 +129,13 @@ pub fn estimate_counterpoint_deployment_turns(s: &State, me: PlayerId, start: Po
                 continue;
             }
             let Some(movement_cost) = step_cost(s, &unit, s.terrain_at(next_x as u16, next_y as u16)) else { continue };
-            let next_cost = cost + movement_cost as i64;
+            let movement_cost = movement_cost as i64;
+            if movement_cost > movement_points {
+                continue;
+            }
+            let current_turn = cost / movement_span;
+            let movement_spent = cost % movement_span;
+            let next_cost = if movement_spent + movement_cost <= movement_points { current_turn * movement_span + movement_spent + movement_cost } else { (current_turn + 1) * movement_span + movement_cost };
             let next_index = (next_y * width + next_x) as usize;
             if next_cost < distances[next_index] {
                 distances[next_index] = next_cost;
@@ -183,6 +192,7 @@ pub fn deployment_query(t: &Tunables, system: Option<&DeploymentSystem>, candida
         return cached;
     }
     if context.deployment_queries >= t.deployment_path_queries_limit() {
+        context.deployment_budget_exhausted = true;
         return DEPLOYMENT_UNKNOWN;
     }
     context.deployment_queries += 1;
@@ -207,6 +217,7 @@ pub fn estimate_candidate_deployment(t: &Tunables, system: Option<&DeploymentSys
     }
     let Some(data) = candidate.score_data.as_ref() else { return };
     if context.deployment_queries >= t.deployment_path_queries_limit() {
+        context.deployment_budget_exhausted = true;
         return;
     }
     let min_range = (libm::floor(finite_number(data.min_range, 1.0)) as i64).max(1);

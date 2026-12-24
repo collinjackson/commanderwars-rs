@@ -13,7 +13,7 @@
 
 use super::tunables::Tunables;
 use super::types::*;
-use super::{clamp, finite_number, whole_count, AA_SHARE_FLOOR, PHANTOM_RETAL_HP, PLANNER_VALUE_MAX};
+use super::{clamp, finite_number, whole_count, PHANTOM_RETAL_HP, PLANNER_VALUE_MAX};
 use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 use libaw::data::UnitType;
@@ -368,27 +368,53 @@ pub fn static_threat_indexes(records: &[StaticThreatRecord]) -> BTreeMap<UnitTyp
     indexes
 }
 
-/// `_coverageProfileLimit`: `min(_plannerLimit("MAX_COVERAGE_PROFILE_ENTRIES", 1),
-/// TOP_N_WEIGHTS.length)`.
+/// `_coverageProfileLimit`: `_plannerLimit("MAX_COVERAGE_PROFILE_ENTRIES", 1)` (no longer capped
+/// by `TOP_N_WEIGHTS.length` since TheMasterCreed's f8855346).
 pub fn coverage_profile_limit(t: &Tunables) -> usize {
-    t.coverage_profile_entries_limit().min(t.top_n_weights.len())
+    t.coverage_profile_entries_limit()
 }
 
-/// `_compactCoverageProfile(evaluation, threatIndexes)`: the threats the candidate both scores
-/// against and covers, per threat the summed contribution and the best coverage (681d94ff), the
-/// `_coverageProfileLimit` strongest (ties by index), each with its share of their total.
+/// `_compactOffenseProfile(evaluation, threatIndexes)` (TheMasterCreed's f8855346): each threat
+/// the candidate scores against with its contribution (at most `PLANNER_VALUE_MAX`), strongest
+/// first (then by index, a real threat before a phantom), the `_coverageProfileLimit` first.
+pub fn compact_offense_profile(t: &Tunables, evaluation: &StaticEvaluation, threat_indexes: &BTreeMap<UnitType, usize>) -> Vec<OffenseEntry> {
+    let mut profile: Vec<OffenseEntry> = Vec::new();
+    for threat in &evaluation.threat_profile {
+        let Some(&threat_index) = threat_indexes.get(&threat.id) else { continue };
+        if !(threat.static_contribution > 0.0) {
+            continue;
+        }
+        profile.push(OffenseEntry { threat_index, phantom: threat.phantom, offensive_contribution: PLANNER_VALUE_MAX.min(threat.static_contribution) });
+    }
+    profile.sort_by(|l, r| {
+        if l.offensive_contribution != r.offensive_contribution {
+            return r.offensive_contribution.partial_cmp(&l.offensive_contribution).unwrap_or(core::cmp::Ordering::Equal);
+        }
+        if l.threat_index != r.threat_index {
+            return l.threat_index.cmp(&r.threat_index);
+        }
+        l.phantom.cmp(&r.phantom)
+    });
+    profile.truncate(coverage_profile_limit(t));
+    profile
+}
+
+/// `_compactCoverageProfile(evaluation, threatIndexes)`: the threats the candidate scores against
+/// (since f8855346 whether or not it covers them), per threat the summed contribution (at most
+/// `PLANNER_VALUE_MAX`) and the best coverage (681d94ff), the `_coverageProfileLimit` strongest
+/// (ties by index), each with its share of their total.
 pub fn compact_coverage_profile(t: &Tunables, evaluation: &StaticEvaluation, threat_indexes: &BTreeMap<UnitType, usize>) -> Vec<CoverageEntry> {
     // (threatIndex, coverageDelta, staticContribution), in first-seen order.
     let mut by_index: Vec<(usize, f64, f64)> = Vec::new();
     for threat in &evaluation.threat_profile {
         let Some(&threat_index) = threat_indexes.get(&threat.id) else { continue };
-        if !(threat.static_contribution > 0.0) || !(threat.coverage_delta > 0.0) {
+        if !(threat.static_contribution > 0.0) {
             continue;
         }
         match by_index.iter_mut().find(|e| e.0 == threat_index) {
-            None => by_index.push((threat_index, PLANNER_VALUE_MAX.min(threat.coverage_delta), threat.static_contribution)),
+            None => by_index.push((threat_index, PLANNER_VALUE_MAX.min(threat.coverage_delta), PLANNER_VALUE_MAX.min(threat.static_contribution))),
             Some(previous) => {
-                previous.2 += threat.static_contribution;
+                previous.2 = PLANNER_VALUE_MAX.min(previous.2 + threat.static_contribution);
                 previous.1 = previous.1.max(threat.coverage_delta);
             }
         }
@@ -572,10 +598,6 @@ pub fn sum_top_n(contributions: &[f64], weights: &[f64]) -> f64 {
     sorted.iter().zip(weights).map(|(c, w)| c * w).sum()
 }
 
-/// `_ownCount(context, unitId)`.
-pub fn own_count(ctx: &ScoreContext, id: UnitType) -> f64 {
-    ctx.own_counts[id as usize].max(0.0)
-}
 
 /// `_navalOffenseFactor`: a warship shooting a ground unit off island maps is penalized by its
 /// effective range (1 on the direct channel; else max range plus the CO's range delta):
@@ -741,12 +763,31 @@ pub struct StaticThreat {
 }
 
 /// `_evaluateStaticCombat`'s result.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct StaticEvaluation {
     pub base_combat_score: f64,
+    /// `staticDefenseScore`, `staticRawDefenseScore`: the discounted and raw defense sums;
+    /// `staticCombatFactor`: the product of the static factors (TheMasterCreed's f8855346).
+    pub static_defense_score: f64,
+    pub static_raw_defense_score: f64,
+    pub static_combat_factor: f64,
     pub threat_profile: Vec<StaticThreat>,
     pub air_coverage_delta: f64,
     pub air_need: f64,
+}
+
+impl Default for StaticEvaluation {
+    /// The empty evaluation: no score, a static factor of 1.
+    fn default() -> Self {
+        StaticEvaluation { base_combat_score: 0.0, static_defense_score: 0.0, static_raw_defense_score: 0.0, static_combat_factor: 1.0, threat_profile: Vec::new(), air_coverage_delta: 0.0, air_need: 0.0 }
+    }
+}
+
+/// `_combatScoreFromComponents(offenseScore, defenseScore, rawDefenseScore)` (f8855346): offense
+/// minus discounted defense when positive, else offense minus raw defense.
+pub fn combat_score_from_components(offense_score: f64, defense_score: f64, raw_defense_score: f64) -> f64 {
+    let discounted_score = offense_score - defense_score;
+    if discounted_score > 0.0 { discounted_score } else { offense_score - raw_defense_score }
 }
 
 /// `_evaluateStaticCombat(candidate, enemyComposition, staticContext)` (TheMasterCreed's
@@ -771,7 +812,8 @@ pub struct StaticEvaluation {
 ///    positive phantom hit is a threat (contribution times `PHANTOM_OFFENSE_WEIGHT`).
 /// 6. `_sumTopN` of offense, discounted and raw defense by `TOP_N_WEIGHTS`; the score is offense
 ///    minus discounted defense when positive, else offense minus raw defense.
-/// 7. Factors, each through `_flipFactor`: `INDIRECT_TAX` or `INDIRECT_SPECIALIST_BONUS`,
+/// 7. Factors, each through `_safeFactor` and multiplied into one static factor that is applied
+///    once through `_flipFactor` (f8855346): `INDIRECT_TAX` or `INDIRECT_SPECIALIST_BONUS`,
 ///    `TANK_BONUS`, `AA_NO_AIR_DISCOUNT` with no attacking air, island domain factors.
 /// 8. A non-finite score is 0; the air coverage delta is the coverage damage of the best air
 ///    damage, at most `COVERAGE_DAMAGE_SCALE`.
@@ -977,119 +1019,40 @@ pub fn evaluate_static_combat<C: UnitView + ?Sized, E: UnitView>(t: &Tunables, c
     let offense_score = sum_top_n(&offense_contributions, &t.top_n_weights);
     let defense_score = sum_top_n(&defense_contributions, &t.top_n_weights);
     let raw_defense_score = sum_top_n(&raw_defense_contributions, &t.top_n_weights);
-    let discounted_score = offense_score - defense_score;
-    let mut score = if discounted_score > 0.0 { discounted_score } else { offense_score - raw_defense_score };
+    let mut score = combat_score_from_components(offense_score, defense_score, raw_defense_score);
+    let mut static_combat_factor = 1.0;
     let indirect_range_delta = ctx.indirect_range_deltas[candidate_id as usize];
     if is_indirect && indirect_range_delta < 1.0 {
-        score = t.flip_factor(score, t.indirect_tax);
+        static_combat_factor *= t.safe_factor(t.indirect_tax);
     } else if is_indirect {
-        score = t.flip_factor(score, t.indirect_specialist_bonus);
+        static_combat_factor *= t.safe_factor(t.indirect_specialist_bonus);
     }
     if is_tank {
-        score = t.flip_factor(score, t.tank_bonus);
+        static_combat_factor *= t.safe_factor(t.tank_bonus);
     }
     if is_aa_specialist(t, candidate) && enemy_roles.attack_air_share <= 0.0 && !ctx.phantom_air_present {
-        score = t.flip_factor(score, t.aa_no_air_discount);
+        static_combat_factor *= t.safe_factor(t.aa_no_air_discount);
     }
     if ctx.island_mode {
         let domain = candidate.domain();
         if domain == Domain::Ground && !candidate.can_capture() && !candidate.is_transporter() {
-            score = t.flip_factor(score, if is_tank { t.island_ground_tank_penalty } else { t.island_ground_support_penalty });
+            static_combat_factor *= t.safe_factor(if is_tank { t.island_ground_tank_penalty } else { t.island_ground_support_penalty });
         } else if domain == Domain::Naval && !candidate.is_transporter() {
-            score = t.flip_factor(score, t.island_naval_bonus);
+            static_combat_factor *= t.safe_factor(t.island_naval_bonus);
         } else if domain == Domain::Air && !candidate.is_transporter() {
-            score = t.flip_factor(score, t.island_air_bonus);
+            static_combat_factor *= t.safe_factor(t.island_air_bonus);
         }
     }
+    score = t.flip_factor(score, static_combat_factor);
     StaticEvaluation {
         base_combat_score: finite_number(score, 0.0),
+        static_defense_score: finite_number(defense_score, 0.0),
+        static_raw_defense_score: finite_number(raw_defense_score, 0.0),
+        static_combat_factor: t.safe_factor(static_combat_factor),
         threat_profile: static_threats,
         air_coverage_delta: t.coverage_damage_scale.min(coverage_damage(best_air_damage, t.coverage_quality_damage)),
         air_need: air_need_total,
     }
-}
-
-/// `_legacyThreatCoverage(context, threat)`: the coverage already fielded against the threat.
-pub fn legacy_threat_coverage(ctx: &ScoreContext, threat: &StaticThreat) -> f64 {
-    let table = if threat.phantom { ctx.phantom_coverage } else { ctx.own_coverage };
-    table.get(&threat.coverage_key).copied().unwrap_or(0.0)
-}
-
-/// `_legacyCoverageFactor(evaluation, candidateValue, context)`: the coverage gap factor of the
-/// strongest `TOP_N_WEIGHTS.length` threats (ties by key), averaged by contribution; 1 without
-/// any.
-pub fn legacy_coverage_factor(t: &Tunables, evaluation: &StaticEvaluation, candidate_value: f64, ctx: &ScoreContext) -> f64 {
-    let mut threats: Vec<&StaticThreat> = evaluation.threat_profile.iter().collect();
-    threats.sort_by(|l, r| {
-        if l.static_contribution != r.static_contribution {
-            return r.static_contribution.partial_cmp(&l.static_contribution).unwrap_or(core::cmp::Ordering::Equal);
-        }
-        threat_key_cmp(l.id, r.id)
-    });
-    let mut total_weight = 0.0;
-    let mut weighted_factor = 0.0;
-    for threat in threats.iter().take(t.top_n_weights.len()) {
-        let weight = threat.static_contribution.max(0.0);
-        total_weight += weight;
-        weighted_factor += weight * coverage_gap_factor(t, legacy_threat_coverage(ctx, threat), threat.need, candidate_value);
-    }
-    if total_weight > 0.0 { weighted_factor / total_weight } else { 1.0 }
-}
-
-/// `_legacyDynamicCombatScore(candidate, evaluation, context)`: the static score with what
-/// depends on the fielded army, each through `_flipFactor`: the coverage factor, intrinsic
-/// mobility (air movement times `MOBILITY_AIR_REACH_BONUS`), the anti-air coverage boost; for an
-/// island ground carrier `ISLAND_TANK_FERRY_DEMAND_BOOST` while tanks outnumber ferry capacity and
-/// `ISLAND_TRANSPORT_DIVERSITY ^ ownCount`, and nothing else; otherwise
-/// `UNIT_DIVERSITY_FACTOR ^ ownCount`, then for an owned pure indirect without a range bonus the
-/// stack penalty and the saturation deduction.
-pub fn legacy_dynamic_combat_score<C: UnitView + ?Sized>(t: &Tunables, candidate: &C, evaluation: &StaticEvaluation, ctx: &ScoreContext) -> f64 {
-    let candidate_id = candidate.id();
-    let candidate_value = strategic_value(candidate);
-    let own = own_count(ctx, candidate_id);
-    let mut score = t.flip_factor(evaluation.base_combat_score, legacy_coverage_factor(t, evaluation, candidate_value, ctx));
-    let mut movement = candidate.movement().max(0.0);
-    if candidate.domain() == Domain::Air {
-        movement *= t.mobility_air_reach_bonus;
-    }
-    score = t.flip_factor(score, intrinsic_mobility_factor(t, movement, ctx.mobility_reference));
-    if is_aa_specialist(t, candidate) && evaluation.air_need > 0.0 {
-        let shortfall = clamp(1.0 - ctx.own_air_coverage.max(0.0) / evaluation.air_need, 0.0, 1.0);
-        if shortfall > 0.0 {
-            let air_share = AA_SHARE_FLOOR.max(ctx.threat_profile.map_or(0.0, |p| p.attack_air_share));
-            score = t.flip_factor(score, t.aa_coverage_boost_max.min(1.0 + t.aa_coverage_urgency * shortfall / air_share));
-        }
-    }
-    if ctx.island_mode && candidate.is_transporter() && read_flag(ctx.ground_carriers, candidate_id) {
-        let ferry = ctx.tank_ferry_stats;
-        if is_tank_capable_transport(candidate) && ferry.tanks > ferry.capacity {
-            score = t.flip_factor(score, t.island_tank_ferry_demand_boost);
-        }
-        if own > 0.0 {
-            score = t.flip_factor(score, pow(t.island_transport_diversity, own));
-        }
-        return finite_number(score, 0.0);
-    }
-    if own > 0.0 {
-        score = t.flip_factor(score, pow(t.unit_diversity_factor, own));
-    }
-    let range_delta = ctx.indirect_range_deltas[candidate_id as usize];
-    if is_pure_indirect(candidate) && range_delta < 1.0 && own > 0.0 {
-        score = t.flip_factor(score, pow(t.indirect_stack_penalty, own));
-        // Deduct saturation so indirect scores can fall below negative alternatives.
-        let surplus_copies = own - t.indirect_saturation_free_count;
-        if surplus_copies > 0.0 {
-            score -= t.indirect_saturation_cost_weight * surplus_copies * (candidate_value / t.cost_scale).max(1.0);
-        }
-    }
-    finite_number(score, 0.0)
-}
-
-/// `_scoreUnitAgainstEnemies(candidate, enemyComposition, context)`: since TheMasterCreed's
-/// 047e10cd, `_legacyDynamicCombatScore` of `_evaluateStaticCombat`.
-pub fn score_unit_against_enemies<C: UnitView + ?Sized, E: UnitView>(t: &Tunables, candidate: &C, enemies: &[E], ctx: &ScoreContext) -> f64 {
-    let evaluation = evaluate_static_combat(t, candidate, enemies, ctx);
-    legacy_dynamic_combat_score(t, candidate, &evaluation, ctx)
 }
 
 /// `_normalizeWeights`: turns raw weights into whole numbers summing to at most
@@ -1249,12 +1212,9 @@ pub fn net_damage_weights<C: UnitView + ?Sized, E: UnitView>(t: &Tunables, candi
     }
     // Share one roster-relative movement reference across this scoring pass.
     ctx.mobility_reference = median_movement(candidates);
-    // Plan candidates carry their purchase utility (TheMasterCreed's e7ace903); anything else is
-    // scored and priced at its value (a snapshot has no transaction cost).
-    let scores: Vec<f64> = candidates
-        .iter()
-        .map(|c| c.purchase_utility().filter(|u| u.is_finite()).unwrap_or_else(|| super::marginal::utility_for_cost(t, finite_number(score_unit_against_enemies(t, *c, enemies, ctx), 0.0), strategic_value(*c))))
-        .collect();
+    // Plan candidates carry their purchase utility (TheMasterCreed's e7ace903); anything else
+    // reads 0 since f8855346.
+    let scores: Vec<f64> = candidates.iter().map(|c| c.purchase_utility().filter(|u| u.is_finite()).unwrap_or(0.0)).collect();
 
     let mut indexed: Vec<(usize, f64)> = scores.iter().copied().enumerate().collect();
     indexed.sort_by(|l, r| {

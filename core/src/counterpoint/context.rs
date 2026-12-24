@@ -41,15 +41,6 @@ pub struct PlanningInputs<'a> {
 
 // ----- counts -----
 
-/// `_ownCounts(ownComposition)`: units per type.
-pub fn own_counts(own_composition: &[CompositionEntry]) -> UnitTable {
-    let mut counts = ZERO_TABLE;
-    for entry in own_composition {
-        counts[entry.id as usize] += entry.count;
-    }
-    counts
-}
-
 /// `_tankFerryStats(ownSnapshots)`: tanks, tank-capable transports and their slots.
 pub fn tank_ferry_stats(t: &Tunables, own_snapshots: &[UnitSnapshot]) -> TankFerryStats {
     let mut stats = TankFerryStats::default();
@@ -200,7 +191,6 @@ pub fn planning_context(t: &Tunables, inp: &PlanningInputs, islands: &mut Island
     let ferry = ferry_context(t, s, islands, &roster, inp.enemy_buildings, island_mode, &own_snapshots, &own_transporters);
     let mut context = PlanningContext {
         ground_carriers: roster.carriers,
-        own_counts: own_counts(&own_composition),
         own_coverage: compute_own_coverage(t, &own_composition, &enemy_composition),
         own_air_coverage: compute_air_coverage(t, &own_composition, &enemy_composition),
         threat_profile: analyze_enemy_comp(&enemy_composition),
@@ -226,6 +216,7 @@ pub fn planning_context(t: &Tunables, inp: &PlanningInputs, islands: &mut Island
         deployment_enemies: inp.enemy_units.iter().map(|u| (u.kind, u.x, u.y)).collect(),
         deployment_tiles: s.width as usize * s.height as usize,
         deployment_queries: 0,
+        deployment_budget_exhausted: false,
         deployment_cache: alloc::collections::BTreeMap::new(),
         deployment_target_cache: alloc::collections::BTreeMap::new(),
     };

@@ -134,10 +134,6 @@ fn fixture() -> Fixture {
 fn context(t: &Tunables, f: &Fixture, island: bool) -> PlanningContext {
     let own_composition = sample_composition(t, &f.own);
     let enemy_composition = sample_composition(t, &f.enemy);
-    let mut own_counts = ZERO_TABLE;
-    for e in &own_composition {
-        own_counts[e.id as usize] += e.count;
-    }
     let mut carriers = NO_FLAGS;
     carriers[U::Lander as usize] = true;
     let mut ground_ids = NO_FLAGS;
@@ -157,7 +153,6 @@ fn context(t: &Tunables, f: &Fixture, island: bool) -> PlanningContext {
         roster,
         ground_carriers: carriers,
         own_snapshots: f.own.clone(),
-        own_counts,
         enemy_composition,
         own_composition,
         indirect_range_deltas: ZERO_TABLE,
@@ -175,6 +170,7 @@ fn context(t: &Tunables, f: &Fixture, island: bool) -> PlanningContext {
         deployment_enemies: Vec::new(),
         deployment_tiles: 0,
         deployment_queries: 0,
+        deployment_budget_exhausted: false,
         deployment_cache: alloc::collections::BTreeMap::new(),
         deployment_target_cache: alloc::collections::BTreeMap::new(),
     }
@@ -265,7 +261,7 @@ fn dump_results() {
         let mut sc = c.score_context();
         let cands: Vec<&UnitSnapshot> = f.candidates.iter().collect();
         let w = net_damage_weights(&t, &cands, &c.enemy_composition, &mut sc);
-        let scores: Vec<f64> = f.candidates.iter().map(|s| score_unit_against_enemies(&t, s, &c.enemy_composition, &sc)).collect();
+        let scores: Vec<f64> = f.candidates.iter().map(|s| evaluate_static_combat(&t, s, &c.enemy_composition, &sc).base_combat_score).collect();
         std::println!("island {island}: scores {scores:?}\nweights {:?} total {}", w.weights, w.total);
         std::println!("coverage {:?} air {} phantom {:?} profile {:?}", c.own_coverage.values().collect::<Vec<_>>(), c.own_air_coverage, c.phantom_coverage.values().collect::<Vec<_>>(), c.threat_profile);
     }
@@ -418,7 +414,7 @@ fn scores_and_weights_match_upstream() {
         let mut sc = c.score_context();
         let cands: Vec<&UnitSnapshot> = f.candidates.iter().collect();
         let w = net_damage_weights(&t, &cands, &c.enemy_composition, &mut sc);
-        let scores: Vec<f64> = f.candidates.iter().map(|s| score_unit_against_enemies(&t, s, &c.enemy_composition, &sc)).collect();
+        let scores: Vec<f64> = f.candidates.iter().map(|s| evaluate_static_combat(&t, s, &c.enemy_composition, &sc).base_combat_score).collect();
         assert_all_close(&scores, want_scores);
         assert_eq!(&w.weights[..], &want_weights[..], "island {island}");
     }
@@ -428,12 +424,12 @@ fn scores_and_weights_match_upstream() {
 const EXPECTED: &[(bool, &[f64], &[u64])] = &[
     (
         false,
-        &[-24919.284555985807, -20098.733627446065, -11303.345674265947, -36462.84062890407, -7233.190386562545, -146.67620888809455, -14413.276386567284, 1956.4731761006003, 6848.01336912886, -2988.1300033075313],
-        &[716, 3577, 5724, 1431, 10016, 15739, 7870, 71103938, 928838107, 12878],
+        &[-17866.9, -15196.4, -17163.966666666667, -18807.142857142855, -8091.355555555555, -4996.9333333333325, -17692.95238095238, 1619.0500000000002, 180.18333333333294, -3121.0],
+        &[223021581, 194244603, 158273380, 129496402, 100719424, 79136690, 57553957, 35971223, 14388490, 7194245],
     ),
     (
         true,
-        &[-24553.41535320318, -20098.733627446065, -222585.64797684338, -729256.8125780815, -14466.38077312509, -2605.9657047781075, -288265.52773134573, 978.2365880503002, 18913.865977908245, 313.3397807202561],
-        &[1333, 1833, 334, 167, 2332, 2999, 833, 5852166, 992640312, 1497686],
+        &[-17859.9, -15196.4, -343012.6666666666, -376142.8571428571, -16182.71111111111, -88738.66666666664, -353859.04761904763, 809.5250000000001, 497.7749999999992, 300.0],
+        &[223021581, 194244603, 158273380, 129496402, 100719424, 79136690, 57553957, 35971223, 14388490, 7194245],
     ),
 ];

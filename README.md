@@ -135,6 +135,14 @@ branch's values:
   costs, which port his engine-side `estimateCounterpointDeploymentTurns`; units do not block, as
   in his). A known estimate replaces intrinsic mobility in the purchase utility, and a unit that
   cannot reach any of them is all but ruled out.
+- `f8855346` lineup semantics: the purchase utility rebuilds the static score from each threat's
+  contribution, scaled by how much of that threat the turn's projection still leaves uncovered,
+  instead of averaging coverage factors; island ferries are valued by the tanks waiting for them.
+  Counter saving buys the future lineup only from units legal to build (his `ACTION_BUILD_UNITS`
+  reports every listed unit legal, so the same holds here), within each plan's floor, and the
+  day's anti-air and indirect allowances cap it. The deployment search counts whole turns, so a
+  move that does not fit in this turn's movement waits for the next. If the path-query budget runs
+  out, no candidate keeps a deployment estimate.
 
 ### Departures from upstream
 
