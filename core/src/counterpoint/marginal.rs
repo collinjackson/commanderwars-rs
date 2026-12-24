@@ -220,6 +220,14 @@ pub fn purchase_utility(t: &Tunables, adjusted_combat_score: f64, live_cost: f64
     if transaction_cost < 0.0 {
         transaction_cost = strategic_value(candidate);
     }
+    utility_for_cost(t, score, transaction_cost)
+}
+
+/// `_purchaseUtility`'s formula once the cost is known.
+pub fn utility_for_cost(t: &Tunables, score: f64, transaction_cost: f64) -> f64 {
+    if score == 0.0 {
+        return 0.0;
+    }
     let value_units = (transaction_cost / t.cost_scale).max(1.0);
     let magnitude = pow(score.abs() / value_units, t.score_efficiency_exponent) * pow(value_units, t.score_value_exponent);
     clamp(if score > 0.0 { magnitude } else { -magnitude }, -PLANNER_VALUE_MAX, PLANNER_VALUE_MAX)
@@ -246,7 +254,7 @@ pub fn evaluate_marginal_purchase(t: &Tunables, candidate: &Candidate, plan: Opt
     if fielded_copies > 0.0 {
         adjusted = t.flip_factor(adjusted, pow(t.unit_diversity_factor, fielded_copies));
     }
-    let duplicate_exempt = plan.is_some_and(|p| p.forced_build) && candidate.can_capture;
+    let duplicate_exempt = candidate.turn_one_priority || candidate.urgent_ferry || (plan.is_some_and(|p| p.forced_build) && candidate.can_capture);
     if !duplicate_exempt && built_copies > 0.0 {
         adjusted = t.flip_factor(adjusted, pow(t.same_turn_duplicate_factor, built_copies));
     }
@@ -274,4 +282,11 @@ pub fn evaluate_marginal_purchase(t: &Tunables, candidate: &Candidate, plan: Opt
     adjusted = t.flip_factor(adjusted, candidate.intrinsic_mobility_factor);
     adjusted = clamp(finite_number(adjusted, 0.0), -PLANNER_VALUE_MAX, PLANNER_VALUE_MAX);
     MarginalPurchase { adjusted_combat_score: adjusted, purchase_utility: purchase_utility(t, adjusted, live_cost, candidate) }
+}
+
+/// `_candidateUtility(candidate, plan, projected, liveCost)`: the marginal purchase utility,
+/// clamped (TheMasterCreed's e7ace903).
+pub fn candidate_utility(t: &Tunables, candidate: &Candidate, plan: Option<&Plan>, projected: &ProjectedTurn, live_cost: f64) -> f64 {
+    let evaluated = evaluate_marginal_purchase(t, candidate, plan, projected, live_cost);
+    clamp(finite_number(evaluated.purchase_utility, 0.0), -PLANNER_VALUE_MAX, PLANNER_VALUE_MAX)
 }

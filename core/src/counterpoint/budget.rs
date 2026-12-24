@@ -13,7 +13,7 @@
 //! every draw goes through, in upstream's order. Upstream's `paidPlans` lists (references into
 //! the plan batch) are index lists into the batch here. Money is whole numbers (`i64`).
 
-use super::combat::{is_pure_indirect, softcap_capper_hp, usable_damage_against};
+use super::marginal::{candidate_utility, projected_with_candidate, ProjectedTurn};
 use super::plans::{candidate_rejected, has_build_action, is_known_domain, plan_by_key, plan_index_by_key, production_action_data, plan_key, reject_candidate, PlannerRng, ProductionActionData};
 use super::snapshots::can_capture;
 use super::tunables::Tunables;
@@ -21,7 +21,6 @@ use super::types::*;
 use super::{clamp, finite_number, js_round, whole_count, PLANNER_VALUE_MAX};
 use alloc::vec::Vec;
 use libaw::actions::Pos;
-use libaw::data::UnitType;
 use libaw::{PlayerId, State};
 
 // ----- the planner state -----
@@ -182,15 +181,16 @@ pub fn plan_value_reach(t: &Tunables, roster: &Roster, funds: i64, income: i64) 
 }
 
 /// `_planValueTarget`'s `{ value, target }`.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct PlanValue {
-    /// The best order score among the candidates within reach.
-    pub value: i64,
+    /// The best purchase utility among the candidates within reach (TheMasterCreed's e7ace903;
+    /// the order score before).
+    pub value: f64,
     /// Its cost (the cheaper one on a tie).
     pub target: i64,
 }
 
-/// `_planValueTarget(plan, reach)`: the best-scoring non-transport candidate costing at most
+/// `_planValueTarget(plan, reach)`: the non-transport candidate with the best purchase utility costing at most
 /// `reach` (negative: no limit), and its cost; zeros without one or when `DYNAMIC_FLOOR` is off.
 pub fn plan_value_target(t: &Tunables, plan: &Plan, reach: i64) -> PlanValue {
     if !t.dynamic_floor {
@@ -198,13 +198,13 @@ pub fn plan_value_target(t: &Tunables, plan: &Plan, reach: i64) -> PlanValue {
     }
     let affordable = reach;
     let mut valued_cost: i64 = -1;
-    let mut valued_score: i64 = 0;
+    let mut valued_score = 0.0;
     for (index, candidate) in plan.candidates.iter().enumerate() {
         if candidate.is_transporter || candidate.transaction_cost < 0 || (affordable >= 0 && candidate.transaction_cost > affordable) || candidate_rejected(plan, index) {
             continue;
         }
-        let score = candidate.order_score.unwrap_or(0);
-        if score > 0 && (score > valued_score || (score == valued_score && candidate.transaction_cost < valued_cost)) {
+        let score = finite_number(candidate.purchase_utility, 0.0);
+        if score > 0.0 && (score > valued_score || (score == valued_score && candidate.transaction_cost < valued_cost)) {
             valued_score = score;
             valued_cost = candidate.transaction_cost;
         }
@@ -369,124 +369,193 @@ pub fn ferry_saving(t: &Tunables, roster: &Roster, ferry: &FerryContext, funds: 
     saving_hold(spare.surplus, spare.per_turn, ferry.cost, t.ferry_save_max_turns)
 }
 
-/// One `_futureCounterAnswers` entry.
+/// `_candidateCoverageDelta(candidate, threatIndex)`: the coverage the candidate's profile adds
+/// against the threat, 0 if the profile does not name it.
+pub fn candidate_coverage_delta(candidate: &Candidate, threat_index: usize) -> f64 {
+    candidate.coverage_profile.iter().find(|e| e.threat_index == threat_index).map_or(0.0, |e| finite_number(e.coverage_delta, 0.0).max(0.0))
+}
+
+/// `_counterCandidateAllowed(context, plan, candidateIndex, budget)`: an enabled, unrejected
+/// candidate within `budget`, no capper while capper builds are off, no pure indirect while
+/// indirects are banned.
+pub fn counter_candidate_allowed(t: &Tunables, ctx: &PlanningContext, plan: &Plan, candidate_index: usize, budget: i64) -> bool {
+    let candidate = &plan.candidates[candidate_index];
+    candidate.enabled
+        && candidate.transaction_cost >= 0
+        && candidate.transaction_cost <= budget
+        && !candidate_rejected(plan, candidate_index)
+        && (t.capper_builds_allowed() || !candidate.can_capture)
+        && (!ctx.ban_indirects || !candidate.is_indirect)
+}
+
+/// `_counterPaidPlanIndexes(context)`: the live paid plans of the batch.
+pub fn counter_paid_plan_indexes(plans: &[Plan]) -> Vec<usize> {
+    (0..plans.len()).filter(|&i| plans[i].has_paid && !plans[i].complete && !plans[i].skipped).collect()
+}
+
+/// `_counterBestPlanCandidate`'s result (`candidateIndex` -1 is `None`).
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct CounterAnswer {
-    pub damage: f64,
+pub struct CounterPick {
+    pub candidate_index: Option<usize>,
+    pub utility: f64,
     pub cost: i64,
 }
 
-/// `_futureCounterAnswers(context, enemyId, surplus, reach)`: enabled candidates of live paid
-/// plans that hurt `enemy_id`, cost more than the surplus and at most `reach`. `plans` is
-/// upstream's `context.plans`.
-pub fn future_counter_answers(t: &Tunables, ctx: &PlanningContext, plans: &[Plan], enemy_id: UnitType, surplus: i64, reach: i64) -> Vec<CounterAnswer> {
-    let mut answers = Vec::new();
-    for plan in plans {
-        if !plan.has_paid || plan.complete || plan.skipped {
+/// `_counterBestPlanCandidate(context, plan, budget, projected)`: the allowed candidate with the
+/// best utility (the cheaper on a tie).
+pub fn counter_best_plan_candidate(t: &Tunables, ctx: &PlanningContext, plan: &Plan, budget: i64, projected: &ProjectedTurn) -> CounterPick {
+    let mut best = CounterPick { candidate_index: None, utility: 0.0, cost: PLANNER_VALUE_MAX as i64 };
+    for candidate_index in 0..plan.candidates.len() {
+        if !counter_candidate_allowed(t, ctx, plan, candidate_index, budget) {
             continue;
         }
-        for (candidate_index, candidate) in plan.candidates.iter().enumerate() {
-            let cost = candidate.transaction_cost;
-            let Some(score_data) = candidate.score_data.as_ref() else { continue };
-            if !candidate.enabled || cost <= surplus || cost > reach || cost < 0 || candidate_rejected(plan, candidate_index) || (!t.capper_builds_allowed() && candidate.can_capture) || (ctx.ban_indirects && is_pure_indirect(score_data)) {
-                continue;
-            }
-            let damage = usable_damage_against(score_data, enemy_id, ctx.ban_indirects);
-            if damage > 0.0 {
-                answers.push(CounterAnswer { damage, cost });
-            }
+        let candidate = &plan.candidates[candidate_index];
+        let utility = candidate_utility(t, candidate, Some(plan), projected, candidate.transaction_cost as f64);
+        if utility > best.utility || (utility == best.utility && candidate.transaction_cost < best.cost) {
+            best = CounterPick { candidate_index: Some(candidate_index), utility, cost: candidate.transaction_cost };
         }
     }
-    answers
+    best
 }
 
-/// `_currentCounterOpportunity`'s `{ best, total }`.
+/// `_counterLineupOpportunity`'s `{ totalUtility, coverageGain }`.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct CounterOpportunity {
-    pub best: f64,
-    pub total: f64,
+    pub total_utility: f64,
+    pub coverage_gain: f64,
 }
 
-/// `_currentCounterOpportunity(context, enemyId, surplus)`: the best damage against `enemy_id`
-/// each live paid plan can buy this turn with its floor and a fair share of the surplus; the
-/// best of those and their sum.
-pub fn current_counter_opportunity(t: &Tunables, ctx: &PlanningContext, plans: &[Plan], enemy_id: UnitType, surplus: i64) -> CounterOpportunity {
-    let paid: Vec<&Plan> = plans.iter().filter(|p| p.has_paid && !p.complete && !p.skipped).collect();
+/// `_counterLineupOpportunity(context, surplus, projected, threatIndex, forcedAnswer)`: what the
+/// live paid plans buy this turn, each its best candidate within its floor and a fair share of the
+/// surplus (or the forced answer on its plan), each counted against the projection with the
+/// earlier ones bought: their summed utility and coverage of the threat.
+pub fn counter_lineup_opportunity(t: &Tunables, ctx: &PlanningContext, plans: &[Plan], surplus: i64, projected: &ProjectedTurn, threat_index: usize, forced_answer: Option<&CounterAnswer>) -> CounterOpportunity {
+    let paid = counter_paid_plan_indexes(plans);
     let mut opportunity = CounterOpportunity::default();
     if paid.is_empty() {
         return opportunity;
     }
     let n = paid.len() as i64;
     let fair_surplus = (surplus.max(0) + n - 1) / n;
-    for plan in paid {
-        let budget = plan_floor(t, plan) + fair_surplus;
-        let mut best_damage: f64 = 0.0;
-        for (candidate_index, candidate) in plan.candidates.iter().enumerate() {
-            let Some(score_data) = candidate.score_data.as_ref() else { continue };
-            if !candidate.enabled || candidate.transaction_cost < 0 || candidate.transaction_cost > budget || candidate_rejected(plan, candidate_index) || (!t.capper_builds_allowed() && candidate.can_capture) || (ctx.ban_indirects && is_pure_indirect(score_data)) {
-                continue;
+    let mut hypothetical = projected.clone();
+    for &plan_index in &paid {
+        let plan = &plans[plan_index];
+        let selected = match forced_answer {
+            Some(answer) if answer.plan_index == plan_index => {
+                CounterPick { candidate_index: Some(answer.candidate_index), utility: candidate_utility(t, &plan.candidates[answer.candidate_index], Some(plan), &hypothetical, answer.cost as f64), cost: answer.cost }
             }
-            best_damage = best_damage.max(usable_damage_against(score_data, enemy_id, ctx.ban_indirects));
+            _ => counter_best_plan_candidate(t, ctx, plan, plan_floor(t, plan) + fair_surplus, &hypothetical),
+        };
+        let Some(candidate_index) = selected.candidate_index else { continue };
+        if selected.utility <= 0.0 {
+            continue;
         }
-        opportunity.best = opportunity.best.max(best_damage);
-        opportunity.total += best_damage;
+        let candidate = &plan.candidates[candidate_index];
+        opportunity.total_utility += selected.utility;
+        opportunity.coverage_gain += candidate_coverage_delta(candidate, threat_index);
+        hypothetical = projected_with_candidate(&hypothetical, candidate);
     }
     opportunity
 }
 
-/// `_counterRequiredDamage(bestDamage, totalDamage, baseRatio, held, surplus)`: the damage a
-/// future answer must beat, from `best * baseRatio` toward everything this turn could buy as the
-/// hold eats more of the surplus.
-pub fn counter_required_damage(best_damage: f64, total_damage: f64, base_ratio: f64, held: i64, surplus: i64) -> f64 {
-    let base = best_damage * finite_number(base_ratio, 1.0).max(1.0);
-    let full = base.max(total_damage);
-    let share = if surplus > 0 { clamp(held as f64 / surplus as f64, 0.0, 1.0) } else { 0.0 };
-    base + (full - base) * share
+/// One `_futureCounterAnswers` entry.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CounterAnswer {
+    pub plan_index: usize,
+    pub candidate_index: usize,
+    pub cost: i64,
+    pub coverage_gain: f64,
+    pub turns_needed: f64,
+    pub utility: f64,
 }
 
-/// `_counterTarget(system, context, surplus, perTurn, turns)`: the cost of the cheapest future
-/// answer to an under-covered enemy entry that clears its opportunity cost; 0 without one.
-pub fn counter_target(t: &Tunables, ctx: &PlanningContext, plans: &[Plan], surplus: i64, per_turn: i64, turns: f64) -> i64 {
-    let reach = surplus + per_turn * libm::floor(turns).max(1.0) as i64;
-    let gap_ratio = t.counter_gap_ratio;
-    let worth_ratio = t.counter_worth_ratio;
-    let mut best: i64 = 0;
-    for enemy in &ctx.enemy_composition {
-        let enemy_id = enemy.id;
-        let mut enemy_hp = enemy.hp_sum.max(0.0);
-        if enemy.can_capture {
-            enemy_hp = softcap_capper_hp(t, enemy_hp);
-        }
-        let threat_need = enemy_hp * t.coverage_damage_scale;
-        if threat_need <= 0.0 {
+/// `_futureCounterAnswers(context, threatIndex, surplus, reach, projected, perTurn, turns,
+/// remainingNeed)`: allowed candidates of live paid plans costing more than the surplus and at
+/// most `reach` that add meaningful coverage of the threat (`COVERAGE_QUALITY_DAMAGE`, or what
+/// it still needs), are affordable within `turns` and have positive utility.
+#[allow(clippy::too_many_arguments)]
+pub fn future_counter_answers(t: &Tunables, ctx: &PlanningContext, plans: &[Plan], threat_index: usize, surplus: i64, reach: i64, projected: &ProjectedTurn, per_turn: i64, turns: f64, remaining_need: f64) -> Vec<CounterAnswer> {
+    let mut answers = Vec::new();
+    let meaningful_coverage = remaining_need.min(t.coverage_quality_damage.max(1.0));
+    for (plan_index, plan) in plans.iter().enumerate() {
+        if !plan.has_paid || plan.complete || plan.skipped {
             continue;
         }
-        let coverage = ctx.own_coverage.get(&enemy.composition_key).copied().unwrap_or(0.0);
-        if coverage / threat_need >= gap_ratio {
-            continue;
-        }
-        let answers = future_counter_answers(t, ctx, plans, enemy_id, surplus, reach);
-        let current = current_counter_opportunity(t, ctx, plans, enemy_id, surplus);
-        let remaining_need = (threat_need - coverage).max(0.0);
-        if current.total >= remaining_need {
-            continue;
-        }
-        for answer in answers {
-            let held = saving_hold(surplus, per_turn, answer.cost, turns);
-            let required_damage = counter_required_damage(current.best, current.total, worth_ratio, held, surplus);
-            if held > 0 && answer.damage >= required_damage && (best <= 0 || answer.cost < best) {
-                best = answer.cost;
+        for candidate_index in 0..plan.candidates.len() {
+            let candidate = &plan.candidates[candidate_index];
+            let cost = candidate.transaction_cost;
+            if !counter_candidate_allowed(t, ctx, plan, candidate_index, reach) || cost <= surplus {
+                continue;
+            }
+            let coverage_gain = candidate_coverage_delta(candidate, threat_index);
+            let turns_needed = libm::ceil((cost - surplus) as f64 / (per_turn.max(1) as f64)).max(1.0);
+            let utility = candidate_utility(t, candidate, Some(plan), projected, cost as f64);
+            if coverage_gain >= meaningful_coverage && turns_needed <= turns && utility > 0.0 {
+                answers.push(CounterAnswer { plan_index, candidate_index, cost, coverage_gain, turns_needed, utility });
             }
         }
     }
-    best
+    answers
 }
 
-/// `_savingDecision(system, ai, context, funds, day, blockedCount)`: the money to hold this
-/// turn. An urgent ferry outranks a counter; an affordable urgent ferry holds nothing; a turn
+/// `_currentCounterOpportunity(context, threatIndex, surplus, projected)`: the lineup this turn
+/// buys.
+pub fn current_counter_opportunity(t: &Tunables, ctx: &PlanningContext, plans: &[Plan], threat_index: usize, surplus: i64, projected: &ProjectedTurn) -> CounterOpportunity {
+    counter_lineup_opportunity(t, ctx, plans, surplus, projected, threat_index, None)
+}
+
+/// `_counterUtilityWorthRatio`: `COUNTER_UTILITY_WORTH_RATIO`, else `COUNTER_WORTH_RATIO`.
+pub fn counter_utility_worth_ratio(t: &Tunables) -> f64 {
+    if t.counter_utility_worth_ratio.is_finite() { t.counter_utility_worth_ratio } else { t.counter_worth_ratio }
+}
+
+/// `_counterTarget(context, projected, surplus, perTurn, turns)`: for each under-covered threat
+/// of the baseline the current lineup cannot cover, the future answer whose lineup, taxed by
+/// `SAVE_DELAY_UTILITY_TAX` per turn of waiting, beats the current lineup's utility times the
+/// worth ratio by the most (the cheaper on a tie); its cost, 0 without one.
+pub fn counter_target(t: &Tunables, ctx: &PlanningContext, plans: &[Plan], projected: &ProjectedTurn, surplus: i64, per_turn: i64, turns: f64) -> i64 {
+    let baseline = projected.baseline;
+    let reach = surplus + per_turn * libm::floor(turns).max(1.0) as i64;
+    let gap_ratio = t.counter_gap_ratio;
+    let worth_ratio = counter_utility_worth_ratio(t).max(1.0);
+    let delay_tax = t.save_delay_utility_tax.max(0.0);
+    let mut best_cost: i64 = 0;
+    let mut best_gain = 0.0;
+    for threat_index in 0..baseline.threats.len() {
+        let threat_need = baseline.threats[threat_index].need;
+        if threat_need <= 0.0 {
+            continue;
+        }
+        let coverage = projected.coverage_by_threat[threat_index];
+        if coverage / threat_need >= gap_ratio {
+            continue;
+        }
+        let remaining_need = (threat_need - coverage).max(0.0);
+        let current = current_counter_opportunity(t, ctx, plans, threat_index, surplus, projected);
+        if current.coverage_gain >= remaining_need {
+            continue;
+        }
+        let answers = future_counter_answers(t, ctx, plans, threat_index, surplus, reach, projected, per_turn, turns, remaining_need);
+        for answer in &answers {
+            let future = counter_lineup_opportunity(t, ctx, plans, surplus, projected, threat_index, Some(answer));
+            let delayed_utility = future.total_utility / (1.0 + delay_tax * answer.turns_needed);
+            let required_utility = current.total_utility * worth_ratio;
+            let gain = delayed_utility - required_utility;
+            if future.coverage_gain > 0.0 && gain > 0.0 && (best_cost <= 0 || gain > best_gain || (gain == best_gain && answer.cost < best_cost)) {
+                best_cost = answer.cost;
+                best_gain = gain;
+            }
+        }
+    }
+    best_cost
+}
+
+/// `_savingDecision(system, ai, context, projected, funds, day, blockedCount)`: the money to hold
+/// this turn. An urgent ferry outranks a counter; an affordable urgent ferry holds nothing; a turn
 /// with blocked factories never saves for a counter. `plans` is `context.plans`; `income` is
 /// `calcIncome()`.
-pub fn saving_decision(t: &Tunables, ctx: &PlanningContext, plans: &[Plan], funds: i64, income: i64, day: i64, blocked_count: i64) -> i64 {
+#[allow(clippy::too_many_arguments)]
+pub fn saving_decision(t: &Tunables, ctx: &PlanningContext, plans: &[Plan], projected: &ProjectedTurn, funds: i64, income: i64, day: i64, blocked_count: i64) -> i64 {
     let ferry = &ctx.ferry;
     let held = ferry_saving(t, &ctx.roster, ferry, funds, income);
     if held > 0 {
@@ -498,12 +567,12 @@ pub fn saving_decision(t: &Tunables, ctx: &PlanningContext, plans: &[Plan], fund
     if blocked_count > 0 {
         return 0;
     }
-    counter_saving(t, ctx, plans, funds, income, day)
+    counter_saving(t, ctx, plans, projected, funds, income, day)
 }
 
-/// `_counterSaving(system, ai, context, funds, day)`: the hold toward a counter, from
+/// `_counterSaving(system, ai, context, projected, funds, day)`: the hold toward a counter, from
 /// `COUNTER_SAVE_MIN_DAY` on.
-pub fn counter_saving(t: &Tunables, ctx: &PlanningContext, plans: &[Plan], funds: i64, income: i64, day: i64) -> i64 {
+pub fn counter_saving(t: &Tunables, ctx: &PlanningContext, plans: &[Plan], projected: &ProjectedTurn, funds: i64, income: i64, day: i64) -> i64 {
     if !t.save_for_counters || (day as f64) < libm::floor(t.counter_save_min_day).max(1.0) {
         return 0;
     }
@@ -512,7 +581,7 @@ pub fn counter_saving(t: &Tunables, ctx: &PlanningContext, plans: &[Plan], funds
         return 0;
     }
     let turns = libm::floor(t.counter_save_max_turns).max(1.0);
-    saving_hold(spare.surplus, spare.per_turn, counter_target(t, ctx, plans, spare.surplus, spare.per_turn, turns), turns)
+    saving_hold(spare.surplus, spare.per_turn, counter_target(t, ctx, plans, projected, spare.surplus, spare.per_turn, turns), turns)
 }
 
 // ----- the phase allocation -----
@@ -561,7 +630,7 @@ pub fn rotate_front_slots(t: &Tunables, order: Vec<usize>, day: i64) -> Vec<usiz
 /// `_surplusOrder(paidPlans, ferry, values, day)`: indexes into `paid`, urgent ferry docks
 /// first, then the rest by value (high first), threat distance (near first) and index, rotated,
 /// then the strategic-hold candidates. `values` `None` leaves the rest in plan order.
-pub fn surplus_order(t: &Tunables, plans: &[Plan], paid: &[usize], ferry: &FerryContext, values: Option<&[i64]>, day: i64) -> Vec<usize> {
+pub fn surplus_order(t: &Tunables, plans: &[Plan], paid: &[usize], ferry: &FerryContext, values: Option<&[f64]>, day: i64) -> Vec<usize> {
     let mut first = Vec::new();
     let mut holders = Vec::new();
     let mut rest = Vec::new();
@@ -578,7 +647,7 @@ pub fn surplus_order(t: &Tunables, plans: &[Plan], paid: &[usize], ferry: &Ferry
     if let Some(values) = values {
         rest.sort_by(|&l, &r| {
             if values[l] != values[r] {
-                return values[r].cmp(&values[l]);
+                return values[r].partial_cmp(&values[l]).unwrap_or(core::cmp::Ordering::Equal);
             }
             let ld = threat_distance(&plans[paid[l]]);
             let rd = threat_distance(&plans[paid[r]]);
@@ -788,9 +857,11 @@ pub fn allocate_phase_budgets(t: &Tunables, state: &mut PlannerState, rng: &mut 
     let skip_chance = clamp(finite_number(t.random_base_skip_chance, 0.0), 0.0, t.percent_max);
     let may_skip = state.day as f64 >= t.random_base_skip_min_day && safe_funds as f64 >= t.random_base_skip_min_funds;
     let mut dynamic_cap = t.factory_budget_cap_floor as i64;
+    let value_reach = PLANNER_VALUE_MAX.min(whole_count(reach as f64)) as i64;
     for plan_index in 0..plans.len() {
         let plan = &mut plans[plan_index];
         plan.reserved_budget = 0;
+        plan.value_reach = value_reach;
         if !plan.has_paid {
             continue;
         }
@@ -807,7 +878,7 @@ pub fn allocate_phase_budgets(t: &Tunables, state: &mut PlannerState, rng: &mut 
     }
 
     let mut floors: Vec<i64> = Vec::with_capacity(paid.len());
-    let mut values: Vec<i64> = Vec::with_capacity(paid.len());
+    let mut values: Vec<f64> = Vec::with_capacity(paid.len());
     let mut targets: Vec<i64> = Vec::with_capacity(paid.len());
     let mut total_floor: i64 = 0;
     for &plan in &paid {
@@ -835,7 +906,7 @@ pub fn allocate_phase_budgets(t: &Tunables, state: &mut PlannerState, rng: &mut 
                 if remaining <= 0 {
                     break;
                 }
-                if values[value_index] <= 0 {
+                if values[value_index] <= 0.0 {
                     continue;
                 }
                 let plan = paid[value_index];
@@ -860,7 +931,7 @@ pub fn allocate_phase_budgets(t: &Tunables, state: &mut PlannerState, rng: &mut 
                         break;
                     }
                     let plan = paid[index];
-                    if cap_pass == 0 && (values[index] <= 0 || plans[plan].reserved_budget >= targets[index]) {
+                    if cap_pass == 0 && (values[index] <= 0.0 || plans[plan].reserved_budget >= targets[index]) {
                         continue;
                     }
                     let capacity = (dynamic_cap - plans[plan].reserved_budget).max(0);

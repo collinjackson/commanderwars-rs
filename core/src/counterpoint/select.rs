@@ -58,18 +58,22 @@ pub fn set_candidate_order_score(t: &Tunables, candidate: &mut Candidate, contex
 
 /// `_scorePlanCandidates(plans, context, turn, projected)`: sets the context's mobility reference
 /// (the median movement of every candidate's snapshot, TheMasterCreed's 681d94ff), marks
-/// anti-air, indirect, direct-combat and tank-ferry candidates, their movement, indirect stacking
-/// and intrinsic mobility, scores every live candidate (day 1's cappers excepted) and sets its
+/// anti-air, indirect, direct-combat and tank-ferry candidates, day 1's priority cappers and
+/// urgent ferry hulls (TheMasterCreed's e7ace903), their movement, indirect stacking and intrinsic
+/// mobility, scores every live candidate (day 1's cappers excepted) and sets its
 /// marginal purchase utility against the turn's projection.
 pub fn score_plan_candidates(t: &Tunables, plans: &mut [Plan], context: &mut PlanningContext, turn: i64, projected: &ProjectedTurn) {
     let scoring: Vec<&UnitSnapshot> = plans.iter().flat_map(|p| p.candidates.iter()).filter_map(|c| c.score_data.as_ref()).collect();
     context.mobility_reference = median_movement(&scoring);
     for plan_index in 0..plans.len() {
+        let ferry_dock = context.ferry.urgent && context.ferry.plans.contains(&plans[plan_index].key);
         for index in 0..plans[plan_index].candidates.len() {
             if candidate_rejected(&plans[plan_index], index) {
                 continue;
             }
             let candidate = &mut plans[plan_index].candidates[index];
+            candidate.turn_one_priority = turn <= 1 && t.turn1_force_cappers && candidate.can_capture;
+            candidate.urgent_ferry = ferry_dock && candidate.is_transporter && context.ferry.needed.get(candidate.domain) && read_flag(&context.ground_carriers, candidate.id);
             candidate.is_aa = candidate.score_data.as_ref().is_some_and(|d| counts_as_anti_air(t, d));
             candidate.is_indirect = candidate.score_data.as_ref().is_some_and(is_pure_indirect);
             candidate.is_direct_combat = candidate.score_data.as_ref().is_some_and(|d| has_direct_channel(d) && has_attack_capability(d));
@@ -313,112 +317,135 @@ pub fn can_use_unreserved_funds(t: &Tunables, plan: &Plan, transaction_cost: i64
         && transaction_cost <= safe_funds
 }
 
-/// `_scoredCombatCandidate(candidate)`: combat score does not gate cappers or ferries.
+/// `_scoredCombatCandidate(candidate)`: combat score does not gate cappers or ferries (every
+/// candidate carries a purchase utility since TheMasterCreed's e7ace903).
 pub fn scored_combat_candidate(candidate: &Candidate) -> bool {
-    !candidate.can_capture && !candidate.is_transporter && candidate.order_score.is_some()
+    !candidate.can_capture && !candidate.is_transporter
 }
 
-/// `_negativeScorerSkipped(candidate, affordableAlternative)`.
+/// `_negativeScorerSkipped(candidate, affordableAlternative)`: a combat candidate with negative
+/// purchase utility while something else is affordable.
 pub fn negative_scorer_skipped(t: &Tunables, candidate: &Candidate, affordable_alternative: bool) -> bool {
     if !t.skip_negative_scorers {
         return false;
     }
-    affordable_alternative && scored_combat_candidate(candidate) && candidate.order_score.is_some_and(|s| s < 0)
+    affordable_alternative && scored_combat_candidate(candidate) && candidate.purchase_utility < 0.0
 }
 
-/// `_unwantedTransporterSkipped(candidate, affordableAlternative)`: only scored fallback transports.
+/// `_unwantedTransporterSkipped(candidate, affordableAlternative)`: a transport with negative
+/// purchase utility while something else is affordable.
 pub fn unwanted_transporter_skipped(t: &Tunables, candidate: &Candidate, affordable_alternative: bool) -> bool {
     if !t.skip_unwanted_transporters {
         return false;
     }
-    affordable_alternative && candidate.is_transporter && candidate.order_score.is_some_and(|s| s < 0)
+    affordable_alternative && candidate.is_transporter && candidate.purchase_utility < 0.0
 }
 
-/// `_holdForBetterCandidate(candidate, bestMissedScore)`: a combat candidate scoring under
-/// `HOLD_FOR_BETTER_RATIO` of the best one the budget missed is worth holding money back for.
-pub fn hold_for_better_candidate(t: &Tunables, candidate: &Candidate, best_missed_score: i64) -> bool {
+/// `_holdForBetterCandidate(candidate, bestMissedUtility)`: a combat candidate whose utility is
+/// under `HOLD_FOR_BETTER_RATIO` of the best one the budget missed is worth holding money back for.
+pub fn hold_for_better_candidate(t: &Tunables, candidate: &Candidate, best_missed_utility: f64) -> bool {
     let ratio = t.hold_for_better_ratio;
-    if !(ratio > 0.0) || best_missed_score <= 0 || !scored_combat_candidate(candidate) {
+    if !(ratio > 0.0) || best_missed_utility <= 0.0 || !scored_combat_candidate(candidate) {
         return false;
     }
-    (candidate.order_score.unwrap_or(0) as f64) < best_missed_score as f64 * ratio
+    candidate.purchase_utility < best_missed_utility * ratio
 }
 
-/// `_bestPlanOpportunityScore(plan, budget)`: the best score among live candidates the budget covers.
-pub fn best_plan_opportunity_score(plan: &Plan, budget: i64) -> i64 {
-    let mut best: i64 = 0;
+/// `_planOrderPosition(plan, candidateIndex)`: the candidate's place in the plan's order,
+/// `PLANNER_VALUE_MAX` if it has none.
+pub fn plan_order_position(plan: &Plan, candidate_index: usize) -> usize {
+    plan.order.iter().position(|&i| i == candidate_index).unwrap_or(PLANNER_VALUE_MAX as usize)
+}
+
+/// `_bestPlanOpportunity`'s `{ utility, candidateIndex }` (-1 is `None`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PlanOpportunity {
+    pub utility: f64,
+    pub candidate_index: Option<usize>,
+}
+
+/// `_bestPlanOpportunity(plan, budget, projected, plans, turnTargets)`: in order, the first live
+/// policy-priority candidate the budget covers (urgent ferry, day 1 capper, borrowing capper), else
+/// the one with the best utility against the projection.
+pub fn best_plan_opportunity(t: &Tunables, plan: &Plan, budget: i64, projected: &ProjectedTurn, plans: &[Plan], turn_targets: Option<&TurnTargets>) -> PlanOpportunity {
+    let mut best = PlanOpportunity { utility: 0.0, candidate_index: None };
     for &candidate_index in &plan.order {
         if candidate_rejected(plan, candidate_index) {
             continue;
         }
         let candidate = &plan.candidates[candidate_index];
-        if candidate.enabled && candidate.transaction_cost >= 0 && candidate.transaction_cost <= budget {
-            if let Some(score) = candidate.order_score {
-                best = best.max(score);
+        if candidate.enabled && candidate.transaction_cost >= 0 && candidate.transaction_cost <= budget && !turn_saturated_skipped(candidate, plans, turn_targets) {
+            let utility = candidate_utility(t, candidate, Some(plan), projected, candidate.transaction_cost as f64);
+            if candidate.urgent_ferry || candidate.turn_one_priority || (plan.allow_capper_borrow && candidate.can_capture) {
+                return PlanOpportunity { utility: utility.max(0.0), candidate_index: Some(candidate_index) };
+            }
+            if utility > best.utility {
+                best = PlanOpportunity { utility, candidate_index: Some(candidate_index) };
             }
         }
     }
-    best.max(0)
+    best
 }
 
-/// `_productionLineupScore(plans, planIndex, candidateIndex)`: the candidate's score plus the best
-/// each other live plan could buy with its share of what the candidate leaves of the budget.
-pub fn production_lineup_score(t: &Tunables, plans: &[Plan], plan_index: usize, candidate_index: usize) -> i64 {
+// Upstream's `_bestPlanOpportunityScore` has no caller since e7ace903, so it is not ported.
+
+/// `_productionLineupScore(state, planIndex, candidateIndex, liveCost, projected, turnTargets)`:
+/// the candidate's utility plus the best each other live plan could buy with its share of what
+/// the candidate leaves of the budget, each counted with the earlier picks bought.
+pub fn production_lineup_score(t: &Tunables, plans: &[Plan], plan_index: usize, candidate_index: usize, live_cost: i64, projected: &ProjectedTurn, turn_targets: Option<&TurnTargets>) -> f64 {
     let plan = &plans[plan_index];
     let candidate = &plan.candidates[candidate_index];
-    let mut score = candidate.order_score.unwrap_or(0).max(0);
+    let mut score = candidate_utility(t, candidate, Some(plan), projected, live_cost as f64).max(0.0);
     let targets = remaining_budget_plans(t, plans, plan_index);
     if targets.is_empty() {
         return score;
     }
-    let remainder = (plan.reserved_budget - candidate.transaction_cost).max(0);
+    let mut hypothetical = projected_with_candidate(projected, candidate);
+    let remainder = (plan.reserved_budget - live_cost).max(0);
     let n = targets.len() as i64;
     let per_plan = remainder / n;
     let extra = remainder - per_plan * n;
     for (target_index, &target) in targets.iter().enumerate() {
         let addition = per_plan + if (target_index as i64) < extra { 1 } else { 0 };
-        score += best_plan_opportunity_score(&plans[target], plans[target].reserved_budget + addition);
+        let opportunity = best_plan_opportunity(t, &plans[target], plans[target].reserved_budget + addition, &hypothetical, plans, turn_targets);
+        score += opportunity.utility;
+        if let Some(index) = opportunity.candidate_index {
+            hypothetical = projected_with_candidate(&hypothetical, &plans[target].candidates[index]);
+        }
     }
     score
 }
 
-/// `_opportunityAwareCandidate(plans, planIndex, candidateIndex, turnTargets)`: a cheaper live
-/// candidate wins if it leaves the other plans enough to raise the lineup's total score.
-pub fn opportunity_aware_candidate(t: &Tunables, plans: &[Plan], plan_index: usize, candidate_index: usize, turn_targets: Option<&TurnTargets>) -> usize {
+/// `_opportunityAwareCandidate(state, planIndex, candidateIndexes, projected, turnTargets)`: the
+/// best of the candidates, by lineup score (an ordinary plan neither holding nor borrowing, with
+/// `RECYCLE_UNUSED_BUDGET`) or else by purchase utility; ties go to the earlier in the plan's
+/// order, then the cheaper. `candidate_indexes` is not empty.
+pub fn opportunity_aware_candidate(t: &Tunables, plans: &[Plan], plan_index: usize, candidate_indexes: &[usize], projected: &ProjectedTurn, turn_targets: Option<&TurnTargets>) -> usize {
     let plan = &plans[plan_index];
-    let candidate = &plan.candidates[candidate_index];
-    if plan.phase != Phase::Ordinary
-        || plan.strategic_hold_eligible
-        || plan.strategic_hold
-        || plan.allow_capper_borrow
-        || !t.recycle_unused_budget
-        || candidate.order_score.is_none_or(|s| s <= 0)
-    {
-        return candidate_index;
-    }
-    let mut best_index = candidate_index;
-    let mut best_lineup_score = production_lineup_score(t, plans, plan_index, candidate_index);
-    for &alternative_index in &plan.order {
-        if alternative_index == candidate_index || candidate_rejected(plan, alternative_index) {
-            continue;
-        }
-        let alternative = &plan.candidates[alternative_index];
-        if !alternative.enabled
-            || alternative.transaction_cost < 0
-            || alternative.transaction_cost >= candidate.transaction_cost
-            || alternative.transaction_cost > plan.reserved_budget
-            || alternative.order_score.is_none_or(|s| s <= 0)
-            || turn_saturated_skipped(alternative, plans, turn_targets)
-        {
-            continue;
-        }
-        let lineup_score = production_lineup_score(t, plans, plan_index, alternative_index);
-        if lineup_score > best_lineup_score {
-            best_index = alternative_index;
-            best_lineup_score = lineup_score;
+    let compare_lineups = plan.phase == Phase::Ordinary && !plan.strategic_hold && !plan.allow_capper_borrow && t.recycle_unused_budget;
+    let mut best_index: Option<usize> = None;
+    let mut best_score = -PLANNER_VALUE_MAX;
+    for &candidate_index in candidate_indexes {
+        let candidate = &plan.candidates[candidate_index];
+        let score = if compare_lineups {
+            production_lineup_score(t, plans, plan_index, candidate_index, candidate.transaction_cost, projected, turn_targets)
+        } else {
+            finite_number(candidate.purchase_utility, 0.0)
+        };
+        let better = match best_index {
+            None => true,
+            Some(best) => {
+                let position = plan_order_position(plan, candidate_index);
+                let best_position = plan_order_position(plan, best);
+                score > best_score || (score == best_score && (position < best_position || (position == best_position && candidate.transaction_cost < plan.candidates[best].transaction_cost)))
+            }
+        };
+        if better {
+            best_index = Some(candidate_index);
+            best_score = score;
         }
     }
-    best_index
+    best_index.expect("opportunity_aware_candidate needs a candidate")
 }
 
 /// `_nearestEnemyDistance(plan, enemyUnits)`: Manhattan distance to the nearest enemy unit,
@@ -474,106 +501,115 @@ pub fn can_start_strategic_hold(t: &Tunables, plans: &[Plan], plan_index: usize)
     plans.iter().filter(|p| p.strategic_hold).count() < limit
 }
 
-/// `_selectPlanCandidate(plans, planIndex, funds, turnTargets)`: walks the plan's order for the
-/// first candidate to buy (skipping negative scorers, unwanted ferries and saturated types while
-/// something better is affordable; holding for a stronger unit; borrowing for a capper; spending
-/// unreserved funds), rescues a deferred ground build, and otherwise reports a retry (`false`) or
-/// abandons the plan.
-pub fn select_plan_candidate(t: &Tunables, plans: &mut [Plan], plan_index: usize, funds: i64, turn_targets: Option<&TurnTargets>) -> bool {
+/// `_selectPlanCandidate(state, planIndex, funds, turnTargets)` (TheMasterCreed's e7ace903):
+/// refreshes the plan's purchase utilities against the turn's projection, then walks its order,
+/// skipping saturated types and (unless a policy priority: urgent ferry, day 1 capper, borrowing
+/// capper) negative-utility combat units and ferries while something better is affordable, and
+/// candidates no budget, treasury or borrowing covers; a candidate worth holding for a stronger
+/// unit is set aside. The first priority candidate that can be paid for wins; otherwise the
+/// opportunity-aware best of the rest (the positive-utility ones if any); otherwise the cheapest
+/// held candidate starts a hold; otherwise a deferred ground build is rescued, and failing that a
+/// retry is reported (`false`) or the plan abandoned. `baseline` is the state's
+/// `dynamicBaseline`.
+pub fn select_plan_candidate(t: &Tunables, baseline: &DynamicBaseline, plans: &mut [Plan], plan_index: usize, funds: i64, turn_targets: Option<&TurnTargets>) -> bool {
     plans[plan_index].selected = None;
     // Reset forcedBuild so its reserve bypass cannot leak across retries.
     plans[plan_index].forced_build = false;
     let mut retryable = false;
-    let mut fallback_candidate_indexes: Vec<usize> = Vec::new();
-    let mut best_missed_score: i64 = 0;
+    let projected = projected_turn_context(baseline, plans);
+    let mut best_missed_utility = 0.0;
     let mut held_affordable = false;
     let mut held_candidate_index: Option<usize> = None;
     let can_start = can_start_strategic_hold(t, plans, plan_index);
     let safe_funds = whole_count(funds as f64) as i64;
     let mut affordable_alternative = false;
-    {
-        let plan = &plans[plan_index];
-        for &missed_index in &plan.order {
-            if candidate_rejected(plan, missed_index) {
-                continue;
-            }
-            let missed = &plan.candidates[missed_index];
-            if missed.enabled
-                && missed.transaction_cost >= 0
-                && (missed.transaction_cost <= plan.reserved_budget || can_use_unreserved_funds(t, plan, missed.transaction_cost, safe_funds))
-                && !turn_saturated_skipped(missed, plans, turn_targets)
-                && ((scored_combat_candidate(missed) && missed.order_score.is_some_and(|s| s >= 0)) || missed.can_capture)
-            {
-                affordable_alternative = true;
-            }
-            let Some(score) = missed.order_score else { continue };
-            if missed.transaction_cost < 0 || score <= 0 {
-                continue;
-            }
-            let missed_by_budget = missed.enabled && missed.transaction_cost > plan.reserved_budget;
-            if missed_by_budget && score > best_missed_score {
-                best_missed_score = score;
-            }
-        }
-    }
+    let mut priority_candidate_indexes: Vec<usize> = Vec::new();
+    let mut candidate_indexes: Vec<usize> = Vec::new();
     let order = plans[plan_index].order.clone();
-    for &candidate_index in &order {
-        if candidate_rejected(&plans[plan_index], candidate_index) {
+    for &missed_index in &order {
+        if candidate_rejected(&plans[plan_index], missed_index) {
             continue;
         }
-        let candidate = plans[plan_index].candidates[candidate_index].clone();
+        if plans[plan_index].candidates[missed_index].transaction_cost >= 0 {
+            let plan = &plans[plan_index];
+            let missed = &plan.candidates[missed_index];
+            let utility = candidate_utility(t, missed, Some(plan), &projected, missed.transaction_cost as f64);
+            plans[plan_index].candidates[missed_index].purchase_utility = utility;
+        }
+        let plan = &plans[plan_index];
+        let missed = &plan.candidates[missed_index];
+        if missed.enabled
+            && missed.transaction_cost >= 0
+            && (missed.transaction_cost <= plan.reserved_budget || can_use_unreserved_funds(t, plan, missed.transaction_cost, safe_funds))
+            && !turn_saturated_skipped(missed, plans, turn_targets)
+            && ((scored_combat_candidate(missed) && missed.purchase_utility >= 0.0) || missed.can_capture || missed.urgent_ferry)
+        {
+            affordable_alternative = true;
+        }
+        if missed.transaction_cost < 0 || missed.purchase_utility <= 0.0 {
+            continue;
+        }
+        let missed_by_budget = missed.enabled && missed.transaction_cost > plan.reserved_budget && missed.transaction_cost <= plan.value_reach;
+        if missed_by_budget && missed.purchase_utility > best_missed_utility {
+            best_missed_utility = missed.purchase_utility;
+        }
+    }
+    for &candidate_index in &order {
+        let plan = &plans[plan_index];
+        if candidate_rejected(plan, candidate_index) {
+            continue;
+        }
+        let candidate = &plan.candidates[candidate_index];
         if !candidate.enabled || candidate.transaction_cost < 0 {
             retryable = true;
             continue;
         }
-        if negative_scorer_skipped(t, &candidate, affordable_alternative)
-            || unwanted_transporter_skipped(t, &candidate, affordable_alternative)
-            || turn_saturated_skipped(&candidate, plans, turn_targets)
+        let policy_priority = candidate.urgent_ferry || candidate.turn_one_priority || (plan.allow_capper_borrow && candidate.can_capture);
+        if turn_saturated_skipped(candidate, plans, turn_targets)
+            || (!policy_priority && (negative_scorer_skipped(t, candidate, affordable_alternative) || unwanted_transporter_skipped(t, candidate, affordable_alternative)))
         {
             continue;
         }
-        if candidate.transaction_cost == 0 {
-            restore_borrowed_budget(plans, plan_index);
-            if can_start && hold_for_better_candidate(t, &candidate, best_missed_score) {
-                plans[plan_index].strategic_hold = true;
-            }
-            plans[plan_index].selected = Some(candidate_index);
-            return true;
+        let within_reserve = candidate.transaction_cost <= plan.reserved_budget;
+        let unreserved = can_use_unreserved_funds(t, plan, candidate.transaction_cost, safe_funds);
+        let borrowable = candidate.can_capture && plan.allow_capper_borrow;
+        if !within_reserve && !unreserved && !borrowable {
+            retryable = true;
+            continue;
         }
-        if candidate.transaction_cost <= plans[plan_index].reserved_budget {
-            // Keep walking after a hold so a stronger affordable candidate can still win.
-            if (can_start && hold_for_better_candidate(t, &candidate, best_missed_score)) || (held_affordable && candidate.order_score.is_none()) {
-                held_affordable = true;
-                let cheaper = held_candidate_index.is_none_or(|h| candidate.transaction_cost < plans[plan_index].candidates[h].transaction_cost);
-                if cheaper {
-                    held_candidate_index = Some(candidate_index);
-                }
-                continue;
-            }
-            plans[plan_index].selected = Some(opportunity_aware_candidate(t, plans, plan_index, candidate_index, turn_targets));
-            return true;
-        }
-        if candidate.can_capture && plans[plan_index].allow_capper_borrow && borrow_for_candidate(t, plans, plan_index, candidate.transaction_cost) {
-            plans[plan_index].selected = Some(candidate_index);
-            return true;
-        }
-        if can_use_unreserved_funds(t, &plans[plan_index], candidate.transaction_cost, funds) {
-            fallback_candidate_indexes.push(candidate_index);
-        }
-        retryable = true;
-    }
-    // A fallback may buy the high scorer that established the hold threshold.
-    for &fallback_index in &fallback_candidate_indexes {
-        let fallback = &plans[plan_index].candidates[fallback_index];
-        if (can_start && hold_for_better_candidate(t, fallback, best_missed_score)) || (held_affordable && fallback.order_score.is_none()) {
+        if can_start && hold_for_better_candidate(t, candidate, best_missed_utility) {
             held_affordable = true;
-            let cheaper = held_candidate_index.is_none_or(|h| fallback.transaction_cost < plans[plan_index].candidates[h].transaction_cost);
-            if cheaper {
-                held_candidate_index = Some(fallback_index);
+            if held_candidate_index.is_none_or(|h| candidate.transaction_cost < plan.candidates[h].transaction_cost) {
+                held_candidate_index = Some(candidate_index);
             }
             continue;
         }
-        plans[plan_index].selected = Some(fallback_index);
+        if policy_priority {
+            priority_candidate_indexes.push(candidate_index);
+        } else {
+            candidate_indexes.push(candidate_index);
+        }
+    }
+    for &priority_index in &priority_candidate_indexes {
+        let cost = plans[plan_index].candidates[priority_index].transaction_cost;
+        if cost > plans[plan_index].reserved_budget && !can_use_unreserved_funds(t, &plans[plan_index], cost, safe_funds) && !borrow_for_candidate(t, plans, plan_index, cost) {
+            retryable = true;
+            continue;
+        }
+        if cost == 0 {
+            restore_borrowed_budget(plans, plan_index);
+        }
+        plans[plan_index].selected = Some(priority_index);
+        return true;
+    }
+    let positive: Vec<usize> = candidate_indexes.iter().copied().filter(|&i| plans[plan_index].candidates[i].purchase_utility > 0.0).collect();
+    let selection_pool = if positive.is_empty() { &candidate_indexes } else { &positive };
+    if !selection_pool.is_empty() {
+        let selected = opportunity_aware_candidate(t, plans, plan_index, selection_pool, &projected, turn_targets);
+        plans[plan_index].selected = Some(selected);
+        if plans[plan_index].candidates[selected].transaction_cost == 0 {
+            restore_borrowed_budget(plans, plan_index);
+        }
         return true;
     }
     // Build cheaply while keeping the holder's surplus committed for the stronger unit.
@@ -587,6 +623,10 @@ pub fn select_plan_candidate(t: &Tunables, plans: &mut [Plan], plan_index: usize
     if !plan.skipped && plan.phase == Phase::Ordinary && is_ground_factory_plan(plan) {
         if let Some(rescue_index) = cheapest_buildable_candidate(plan, plans, turn_targets) {
             plans[plan_index].forced_build = true;
+            let plan = &plans[plan_index];
+            let rescue = &plan.candidates[rescue_index];
+            let utility = candidate_utility(t, rescue, Some(plan), &projected, rescue.transaction_cost as f64);
+            plans[plan_index].candidates[rescue_index].purchase_utility = utility;
             plans[plan_index].selected = Some(rescue_index);
             return true;
         }
@@ -664,8 +704,8 @@ pub fn rescan_freed_factories(t: &Tunables, inp: &PhaseInputs, islands: &mut Isl
 
 /// `_preparePlans(system, ai, plans, buildings, units, enemyUnits, enemyBuildings, map, state,
 /// phase)`: bounds the batch by `MAX_PLAN_COUNT` and `MAX_TOTAL_PLAN_CANDIDATES`, builds the
-/// planning context, decides the saving hold (first ordinary batch), designates holders, scores,
-/// sets the turn targets (first batch of the day), allocates the budgets, orders each live plan
+/// planning context, designates holders, scores, decides the saving hold against the turn's
+/// projection (first ordinary batch; after the scoring since TheMasterCreed's e7ace903), sets the turn targets (first batch of the day), allocates the budgets, orders each live plan
 /// and adds the batch to the state.
 pub fn prepare_plans(t: &Tunables, inp: &PhaseInputs, islands: &mut IslandMaps, plans: Vec<Plan>, state: &mut PlannerState, rng: &mut PlannerRng, phase: Phase) {
     let s = inp.s;
@@ -698,16 +738,16 @@ pub fn prepare_plans(t: &Tunables, inp: &PhaseInputs, islands: &mut IslandMaps, 
     let funds = inp.funds();
     let income = calc_income(s, inp.me);
     let available = (funds - blocked.capper_reserve - strategic_held_funds(&state.plans)).max(0);
-    // Preserve the first hold decision after spending changes the treasury.
-    if ordinary_phase && !state.ordinary_prepared {
-        // Raw funds: the roster's floor total already covers every facility's capturer bill.
-        state.held_funds = saving_decision(t, &context, &plans, funds, income, state.day, blocked.count);
-    }
     designate_strategic_holders(t, &mut plans, inp.enemy_units, if ordinary_phase { blocked.count } else { 0 });
     let day = s.day as i64;
     {
         let projected = projected_turn_context(state.dynamic_baseline.as_ref().expect("the baseline is set"), &state.plans);
         score_plan_candidates(t, &mut plans, &mut context, day, &projected);
+        // Preserve the first hold decision after spending changes the treasury.
+        if ordinary_phase && !state.ordinary_prepared {
+            // Raw funds: the roster's floor total already covers every facility's capturer bill.
+            state.held_funds = saving_decision(t, &context, &plans, &projected, funds, income, state.day, blocked.count);
+        }
     }
     if !state.special_prepared && !state.ordinary_prepared {
         state.turn_targets = compute_turn_targets(t, &context);
@@ -820,11 +860,25 @@ pub struct Resolved {
     pub cost: i64,
 }
 
-/// `_resolveLivePlanCandidate(plans, planIndex, ids, costs, enabled, funds, turnTargets)`: selects
-/// until the pick is live, affordable and inside the plan's budget (or allowed past it).
-pub fn resolve_live_plan_candidate(t: &Tunables, plans: &mut [Plan], plan_index: usize, data: &ProductionActionData, funds: i64, turn_targets: Option<&TurnTargets>) -> Option<Resolved> {
+/// `_updatePlanFromLiveLists(plan, ids, costs, enabled)` (TheMasterCreed's e7ace903): every
+/// candidate's enabled flag and cost from the live lists (-1 when not live).
+pub fn update_plan_from_live_lists(plan: &mut Plan, data: &ProductionActionData) {
+    for candidate in plan.candidates.iter_mut() {
+        let live = validate_live_candidate(candidate, data);
+        candidate.enabled = live.index.is_some();
+        candidate.transaction_cost = live.cost;
+    }
+    refresh_plan_cost_kinds(plan);
+}
+
+/// `_resolveLivePlanCandidate(state, planIndex, ids, costs, enabled, funds, turnTargets)`: refreshes
+/// the plan from the live lists, then selects until the pick is live, affordable and inside the plan's budget (or allowed past it).
+pub fn resolve_live_plan_candidate(t: &Tunables, state: &mut PlannerState, plan_index: usize, data: &ProductionActionData, funds: i64, turn_targets: Option<&TurnTargets>) -> Option<Resolved> {
+    let baseline = state.dynamic_baseline.as_ref().expect("the baseline is set");
+    let plans = &mut state.plans;
+    update_plan_from_live_lists(&mut plans[plan_index], data);
     while !plans[plan_index].complete {
-        if plans[plan_index].selected.is_none() && !select_plan_candidate(t, plans, plan_index, funds, turn_targets) {
+        if plans[plan_index].selected.is_none() && !select_plan_candidate(t, baseline, plans, plan_index, funds, turn_targets) {
             return None;
         }
         let candidate_index = plans[plan_index].selected?;
@@ -901,7 +955,7 @@ pub fn build_unit_simple_production_system(t: &Tunables, inp: &PhaseInputs, isla
                     let turn_targets = state.turn_targets;
                     while !state.plans[plan_index].complete {
                         let spendable = spendable_funds(state, funds);
-                        let Some(resolved) = resolve_live_plan_candidate(t, &mut state.plans, plan_index, &data, spendable, Some(&turn_targets)) else {
+                        let Some(resolved) = resolve_live_plan_candidate(t, state, plan_index, &data, spendable, Some(&turn_targets)) else {
                             break;
                         };
                         if legal((x, y), resolved.id, resolved.cost) {

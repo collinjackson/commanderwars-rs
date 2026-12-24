@@ -289,8 +289,8 @@ pub trait UnitView {
     fn damage_taken(&self) -> (Option<&UnitTable>, Option<&UnitTable>, Option<&UnitTable>) {
         (None, None, None)
     }
-    /// `orderScore`, when the object is a scored plan candidate.
-    fn order_score(&self) -> Option<f64> {
+    /// `purchaseUtility`, when the object is a plan candidate.
+    fn purchase_utility(&self) -> Option<f64> {
         None
     }
 }
@@ -353,8 +353,8 @@ impl UnitView for Candidate {
     fn damage_maps(&self) -> Option<&DamageMaps> {
         None
     }
-    fn order_score(&self) -> Option<f64> {
-        self.order_score.map(|s| s as f64)
+    fn purchase_utility(&self) -> Option<f64> {
+        Some(self.purchase_utility)
     }
 }
 
@@ -678,6 +678,10 @@ pub struct Candidate {
     pub deployment_unreachable: bool,
     /// `purchaseUtility` (`_evaluateMarginalPurchase`, 681d94ff).
     pub purchase_utility: f64,
+    /// `turnOnePriority`: a capper on day 1 with `TURN1_FORCE_CAPPERS` (TheMasterCreed's e7ace903).
+    pub turn_one_priority: bool,
+    /// `urgentFerry`: a wanted hull at an urgent ferry dock.
+    pub urgent_ferry: bool,
     /// `scoreData`: the snapshot, once enriched.
     pub score_data: Option<UnitSnapshot>,
     /// `planIndex`: its index in the plan's candidates, once enriched.
@@ -759,6 +763,9 @@ pub struct Plan {
     pub strategic_hold: bool,
     pub forced_build: bool,
     pub random_surplus_funded: bool,
+    /// `valueReach`: the allocation's value reach, the most a saving target may cost
+    /// (TheMasterCreed's e7ace903).
+    pub value_reach: i64,
     pub available: bool,
     pub allow_capper_borrow: bool,
     pub borrowed: Vec<Borrow>,

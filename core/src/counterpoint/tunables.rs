@@ -290,6 +290,13 @@ pub struct Tunables {
     /// waiting a turn for a marginal upgrade over something it could build right now.
     /// Upstream `COUNTER_WORTH_RATIO`.
     pub counter_worth_ratio: f64,
+    /// How much better a delayed future lineup's utility must be than the current lineup's
+    /// (TheMasterCreed's e7ace903; `COUNTER_WORTH_RATIO` when not finite). Upstream
+    /// `COUNTER_UTILITY_WORTH_RATIO`.
+    pub counter_utility_worth_ratio: f64,
+    /// Utility lost per turn spent waiting for a future counter: the future lineup's utility is
+    /// divided by `1 + tax * turns`. Upstream `SAVE_DELAY_UTILITY_TAX`.
+    pub save_delay_utility_tax: f64,
     /// Turns of income the counter saving may plan across, same meaning as the ferry setting above.
     /// 1 keeps it to answers that are one turn away, which is what a player usually does.
     /// Upstream `COUNTER_SAVE_MAX_TURNS`.
@@ -600,6 +607,8 @@ impl Default for Tunables {
             save_for_counters: true,
             counter_gap_ratio: 0.5,
             counter_worth_ratio: 1.5,
+            counter_utility_worth_ratio: 1.25,
+            save_delay_utility_tax: 0.25,
             counter_save_max_turns: 1.0,
             counter_save_min_day: 3.0,
             percent_max: 100.0,

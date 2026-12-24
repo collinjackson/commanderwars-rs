@@ -1249,8 +1249,12 @@ pub fn net_damage_weights<C: UnitView + ?Sized, E: UnitView>(t: &Tunables, candi
     }
     // Share one roster-relative movement reference across this scoring pass.
     ctx.mobility_reference = median_movement(candidates);
-    // Scored plan candidates carry their order score (TheMasterCreed's 047e10cd).
-    let scores: Vec<f64> = candidates.iter().map(|c| c.order_score().unwrap_or_else(|| score_unit_against_enemies(t, *c, enemies, ctx))).collect();
+    // Plan candidates carry their purchase utility (TheMasterCreed's e7ace903); anything else is
+    // scored and priced at its value (a snapshot has no transaction cost).
+    let scores: Vec<f64> = candidates
+        .iter()
+        .map(|c| c.purchase_utility().filter(|u| u.is_finite()).unwrap_or_else(|| super::marginal::utility_for_cost(t, finite_number(score_unit_against_enemies(t, *c, enemies, ctx), 0.0), strategic_value(*c))))
+        .collect();
 
     let mut indexed: Vec<(usize, f64)> = scores.iter().copied().enumerate().collect();
     indexed.sort_by(|l, r| {
@@ -1270,12 +1274,10 @@ pub fn net_damage_weights<C: UnitView + ?Sized, E: UnitView>(t: &Tunables, candi
     // Distinct nonpositive ranks preserve the least-bad fallback order.
     let rank_ceiling = floor(pow(length as f64, t.score_efficiency_exponent)) + 1.0;
     let mut raw: Vec<f64> = Vec::with_capacity(length);
-    for (index, candidate) in candidates.iter().enumerate() {
+    for index in 0..length {
         let mut w;
         if scores[index] > 0.0 {
-            let value_units = (strategic_value(*candidate) / t.cost_scale).max(1.0);
-            let efficiency = scores[index] / value_units;
-            w = floor(pow(efficiency, t.score_efficiency_exponent) * pow(value_units, t.score_value_exponent)).max(1.0) * rank_ceiling;
+            w = floor(scores[index]).max(1.0) * rank_ceiling;
         } else {
             let rank_score = (length - ranks[index]) as f64;
             w = floor(pow(rank_score, t.score_efficiency_exponent));

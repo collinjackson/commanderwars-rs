@@ -135,7 +135,7 @@ fn plan_json(p: &Plan) -> Value {
         "reservedBudget": p.reserved_budget, "freeOnly": p.free_only, "hasPaid": p.has_paid, "hasFree": p.has_free,
         "skipped": p.skipped, "strategicHoldEligible": p.strategic_hold_eligible, "strategicHold": p.strategic_hold,
         "forcedBuild": p.forced_build, "randomSurplusFunded": p.random_surplus_funded, "available": p.available,
-        "allowCapperBorrow": p.allow_capper_borrow,
+        "allowCapperBorrow": p.allow_capper_borrow, "valueReach": p.value_reach,
         "borrowed": p.borrowed.iter().map(|b| json!([[b.key.0, b.key.1], b.amount])).collect::<Vec<_>>(),
         "order": p.order, "rejected": p.rejected, "selected": p.selected, "executed": p.executed, "complete": p.complete,
         "candidates": p.candidates.iter().map(|c| json!([c.id.name(), c.ordinal, c.transaction_cost, c.strategic_value, c.enabled,
@@ -143,7 +143,7 @@ fn plan_json(p: &Plan) -> Value {
             c.is_direct_combat, c.can_transport_tank, c.base_combat_score,
             c.coverage_profile.iter().map(|e| json!([e.threat_index, e.coverage_delta, e.static_weight])).collect::<Vec<_>>(),
             c.air_coverage_delta, c.deployment_turns, c.deployment_known, c.deployment_unreachable,
-            c.indirect_stacked, c.movement, c.intrinsic_mobility_factor, c.purchase_utility])).collect::<Vec<_>>(),
+            c.indirect_stacked, c.movement, c.intrinsic_mobility_factor, c.purchase_utility, c.turn_one_priority, c.urgent_ferry])).collect::<Vec<_>>(),
     })
 }
 

@@ -124,6 +124,12 @@ branch's values:
   utility, its static score adjusted for copies fielded and bought this turn, projected coverage,
   anti-air shortfall, indirect stacking and mobility. Scores now take the candidates' median
   movement as the mobility reference.
+- `e7ace903` unify production utility: purchase utility now drives everything that read the order
+  score: the combat draw's weights, value targets, holds and skips, and picking within a plan,
+  which compares whole lineups (this plan's pick plus what the others can still buy, each counted
+  against the earlier picks). Urgent ferry hulls, day 1 cappers and borrowing cappers go first.
+  Saving for a counter weighs the future lineup's utility, taxed per turn of waiting, against
+  today's.
 
 ### Departures from upstream
 
