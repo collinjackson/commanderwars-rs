@@ -823,6 +823,17 @@ pub struct PlanningContext {
     /// `mobilityReference`: the median movement of the candidates scored (TheMasterCreed's
     /// 681d94ff), 0 until `_scorePlanCandidates` sets it.
     pub mobility_reference: f64,
+    /// `deploymentEnemies` (TheMasterCreed's 29a2ba88): the enemy units handed in, as id and
+    /// position.
+    pub deployment_enemies: Vec<(UnitType, u16, u16)>,
+    /// The map's tile count (`deploymentMap`'s width times height).
+    pub deployment_tiles: usize,
+    /// `deploymentQueries`: fresh path queries so far.
+    pub deployment_queries: usize,
+    /// `deploymentCache`.
+    pub deployment_cache: BTreeMap<super::deployment::DeploymentKey, i64>,
+    /// `deploymentTargetCache`: per factory and enemy type, the nearest such enemy.
+    pub deployment_target_cache: BTreeMap<(Pos, UnitType), Option<Pos>>,
 }
 
 impl PlanningContext {

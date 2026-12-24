@@ -130,6 +130,11 @@ branch's values:
   against the earlier picks). Urgent ferry hulls, day 1 cappers and borrowing cappers go first.
   Saving for a counter weighs the future lineup's utility, taxed per turn of waiting, against
   today's.
+- `29a2ba88` deployment time: for up to three threats a candidate answers, the turns it needs from
+  its factory to bring the nearest such enemy into range (a path search over libaw's movement
+  costs, which port his engine-side `estimateCounterpointDeploymentTurns`; units do not block, as
+  in his). A known estimate replaces intrinsic mobility in the purchase utility, and a unit that
+  cannot reach any of them is all but ruled out.
 
 ### Departures from upstream
 

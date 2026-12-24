@@ -19,6 +19,7 @@
 pub mod budget;
 pub mod combat;
 pub mod context;
+pub mod deployment;
 pub mod marginal;
 pub mod plans;
 pub mod select;

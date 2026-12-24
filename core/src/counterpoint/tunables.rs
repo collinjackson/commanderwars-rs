@@ -414,6 +414,18 @@ pub struct Tunables {
     /// Credit air movement for ignoring terrain; one disables the bonus.
     /// Upstream `MOBILITY_AIR_REACH_BONUS`.
     pub mobility_air_reach_bonus: f64,
+    /// Relevant threat profiles sampled for factory deployment time (TheMasterCreed's 29a2ba88).
+    /// Upstream `DEPLOYMENT_TARGET_SAMPLE`.
+    pub deployment_target_sample: f64,
+    /// Penalty added for each deployment turn after the first.
+    /// Upstream `DEPLOYMENT_TURN_WEIGHT`.
+    pub deployment_turn_weight: f64,
+    /// Lowest multiplier for a reachable deployment estimate.
+    /// Upstream `DEPLOYMENT_FACTOR_FLOOR`.
+    pub deployment_factor_floor: f64,
+    /// Multiplier used only for a confidently unreachable deployment.
+    /// Upstream `DEPLOYMENT_UNREACHABLE_FACTOR`.
+    pub deployment_unreachable_factor: f64,
     /// Per duplicate score multiplier applied to every unit type, keeping armies mixed.
     /// Upstream `UNIT_DIVERSITY_FACTOR`.
     pub unit_diversity_factor: f64,
@@ -450,6 +462,12 @@ pub struct Tunables {
     /// Most enemy unit ids retained in the daily baseline.
     /// Upstream `MAX_DYNAMIC_BASELINE_THREATS` (681d94ff).
     pub max_dynamic_baseline_threats: f64,
+    /// Most deployment path queries in one planning pass (29a2ba88).
+    /// Upstream `MAX_DEPLOYMENT_PATH_QUERIES`.
+    pub max_deployment_path_queries: f64,
+    /// Most map nodes expanded by one deployment query.
+    /// Upstream `MAX_DEPLOYMENT_PATH_NODES`.
+    pub max_deployment_path_nodes: f64,
     /// Most production plans tracked in a turn, one per building or special action.
     /// Upstream `MAX_PLAN_COUNT`.
     pub max_plan_count: f64,
@@ -646,6 +664,10 @@ impl Default for Tunables {
             mobility_value_floor: 0.5,
             mobility_value_ceil: 1.5,
             mobility_air_reach_bonus: 1.25,
+            deployment_target_sample: 3.0,
+            deployment_turn_weight: 0.30,
+            deployment_factor_floor: 0.35,
+            deployment_unreachable_factor: 0.05,
             unit_diversity_factor: 0.85,
             cost_weight_exponent: 1.5,
             score_efficiency_exponent: 1.5,
@@ -658,6 +680,8 @@ impl Default for Tunables {
             max_coverage_profile_entries: 16.0,
             max_dynamic_baseline_counts: 65536.0,
             max_dynamic_baseline_threats: 65536.0,
+            max_deployment_path_queries: 256.0,
+            max_deployment_path_nodes: 65536.0,
             max_plan_count: 512.0,
             max_plan_candidates: 512.0,
             max_total_plan_candidates: 32768.0,
@@ -696,6 +720,9 @@ pub mod hard_limits {
     pub const MAX_COVERAGE_PROFILE_ENTRIES: f64 = 16.0;
     pub const MAX_DYNAMIC_BASELINE_COUNTS: f64 = 65536.0;
     pub const MAX_DYNAMIC_BASELINE_THREATS: f64 = 65536.0;
+    pub const DEPLOYMENT_TARGET_SAMPLE: f64 = 16.0;
+    pub const MAX_DEPLOYMENT_PATH_QUERIES: f64 = 1024.0;
+    pub const MAX_DEPLOYMENT_PATH_NODES: f64 = 1048576.0;
     /// Kept under the signed limit of the engine's bounded random API.
     pub const MAX_RANDOM_WEIGHT_TOTAL: f64 = 1_000_000_000.0;
 }
@@ -745,6 +772,21 @@ impl Tunables {
     /// `_plannerLimit("MAX_DYNAMIC_BASELINE_THREATS", 1)`.
     pub fn dynamic_baseline_threats_limit(&self) -> usize {
         Self::planner_limit(self.max_dynamic_baseline_threats, 1.0, hard_limits::MAX_DYNAMIC_BASELINE_THREATS) as usize
+    }
+
+    /// `_plannerLimit("DEPLOYMENT_TARGET_SAMPLE", 1)`.
+    pub fn deployment_target_sample_limit(&self) -> usize {
+        Self::planner_limit(self.deployment_target_sample, 1.0, hard_limits::DEPLOYMENT_TARGET_SAMPLE) as usize
+    }
+
+    /// `_plannerLimit("MAX_DEPLOYMENT_PATH_QUERIES", 1)`.
+    pub fn deployment_path_queries_limit(&self) -> usize {
+        Self::planner_limit(self.max_deployment_path_queries, 1.0, hard_limits::MAX_DEPLOYMENT_PATH_QUERIES) as usize
+    }
+
+    /// `_plannerLimit("MAX_DEPLOYMENT_PATH_NODES", 1)`.
+    pub fn deployment_path_nodes_limit(&self) -> usize {
+        Self::planner_limit(self.max_deployment_path_nodes, 1.0, hard_limits::MAX_DEPLOYMENT_PATH_NODES) as usize
     }
 
     /// `_plannerLimit("MAX_PLAN_COUNT", 1)`.

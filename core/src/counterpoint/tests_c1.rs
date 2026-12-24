@@ -91,7 +91,7 @@ fn scenario(s: &State, name: &str, funds: i64, index: u32) -> Value {
     ctx.static_threats = baseline.threats.clone();
     ctx.static_threat_indexes = static_threat_indexes(&ctx.static_threats);
     let projected = projected_turn_context(&baseline, &state.plans);
-    score_plan_candidates(&t, &mut plans, &mut ctx, day, &projected);
+    score_plan_candidates(&t, &mut plans, &mut ctx, day, &projected, None);
     decorate(&mut plans);
     let ctx = ctx;
     let mut rng = PlannerRng::new(SEED.wrapping_add(index));

@@ -223,6 +223,11 @@ pub fn planning_context(t: &Tunables, inp: &PlanningInputs, islands: &mut Island
         static_threats: Vec::new(),
         static_threat_indexes: alloc::collections::BTreeMap::new(),
         mobility_reference: 0.0,
+        deployment_enemies: inp.enemy_units.iter().map(|u| (u.kind, u.x, u.y)).collect(),
+        deployment_tiles: s.width as usize * s.height as usize,
+        deployment_queries: 0,
+        deployment_cache: alloc::collections::BTreeMap::new(),
+        deployment_target_cache: alloc::collections::BTreeMap::new(),
     };
     context.static_threats = static_threat_records(t, &context);
     context.static_threat_indexes = static_threat_indexes(&context.static_threats);

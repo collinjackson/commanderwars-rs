@@ -17,6 +17,7 @@
 use super::budget::*;
 use super::combat::*;
 use super::context::{admit_transports, planning_context, PlanningInputs};
+use super::deployment::{estimate_candidate_deployment, DeploymentSystem};
 use super::marginal::*;
 use super::plans::*;
 use super::tunables::Tunables;
@@ -60,9 +61,10 @@ pub fn set_candidate_order_score(t: &Tunables, candidate: &mut Candidate, contex
 /// (the median movement of every candidate's snapshot, TheMasterCreed's 681d94ff), marks
 /// anti-air, indirect, direct-combat and tank-ferry candidates, day 1's priority cappers and
 /// urgent ferry hulls (TheMasterCreed's e7ace903), their movement, indirect stacking and intrinsic
-/// mobility, scores every live candidate (day 1's cappers excepted) and sets its
+/// mobility, scores every live candidate (day 1's cappers excepted), estimates its deployment
+/// time (29a2ba88; `deployment` is upstream's `deploymentSystem`) and sets its
 /// marginal purchase utility against the turn's projection.
-pub fn score_plan_candidates(t: &Tunables, plans: &mut [Plan], context: &mut PlanningContext, turn: i64, projected: &ProjectedTurn) {
+pub fn score_plan_candidates(t: &Tunables, plans: &mut [Plan], context: &mut PlanningContext, turn: i64, projected: &ProjectedTurn, deployment: Option<&DeploymentSystem>) {
     let scoring: Vec<&UnitSnapshot> = plans.iter().flat_map(|p| p.candidates.iter()).filter_map(|c| c.score_data.as_ref()).collect();
     context.mobility_reference = median_movement(&scoring);
     for plan_index in 0..plans.len() {
@@ -85,6 +87,8 @@ pub fn score_plan_candidates(t: &Tunables, plans: &mut [Plan], context: &mut Pla
             if !(turn <= 1 && candidate.can_capture) {
                 set_candidate_order_score(t, candidate, context);
             }
+            let factory = (plans[plan_index].x, plans[plan_index].y);
+            estimate_candidate_deployment(t, deployment, &mut plans[plan_index].candidates[index], factory, context);
             let candidate = &plans[plan_index].candidates[index];
             let marginal = evaluate_marginal_purchase(t, candidate, Some(&plans[plan_index]), projected, candidate.transaction_cost as f64);
             plans[plan_index].candidates[index].purchase_utility = clamp(finite_number(marginal.purchase_utility, 0.0), -PLANNER_VALUE_MAX, PLANNER_VALUE_MAX);
@@ -742,7 +746,7 @@ pub fn prepare_plans(t: &Tunables, inp: &PhaseInputs, islands: &mut IslandMaps, 
     let day = s.day as i64;
     {
         let projected = projected_turn_context(state.dynamic_baseline.as_ref().expect("the baseline is set"), &state.plans);
-        score_plan_candidates(t, &mut plans, &mut context, day, &projected);
+        score_plan_candidates(t, &mut plans, &mut context, day, &projected, Some(&DeploymentSystem { s, me: inp.me }));
         // Preserve the first hold decision after spending changes the treasury.
         if ordinary_phase && !state.ordinary_prepared {
             // Raw funds: the roster's floor total already covers every facility's capturer bill.

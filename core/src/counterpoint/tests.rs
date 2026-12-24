@@ -172,6 +172,11 @@ fn context(t: &Tunables, f: &Fixture, island: bool) -> PlanningContext {
         static_threats: Vec::new(),
         static_threat_indexes: alloc::collections::BTreeMap::new(),
         mobility_reference: 0.0,
+        deployment_enemies: Vec::new(),
+        deployment_tiles: 0,
+        deployment_queries: 0,
+        deployment_cache: alloc::collections::BTreeMap::new(),
+        deployment_target_cache: alloc::collections::BTreeMap::new(),
     }
 }
 

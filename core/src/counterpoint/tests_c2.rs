@@ -224,6 +224,17 @@ fn dump_stage_c2() {
         f["c2Funds"] = json!(FUNDS);
         // Commander Wars' unit ids, for the harness to hand upstream (its id strings order keys).
         f["cwIds"] = json!(U::ALL.iter().map(|&k| (k.name(), super::plans::cw_id(k))).collect::<std::collections::BTreeMap<_, _>>());
+        // For the harness's deployment query (TheMasterCreed's 29a2ba88): per unit, this turn's
+        // movement and the cost to enter each tile (row by row, -1 impassable), and whether it can
+        // move and fire.
+        f["deploy"] = json!(U::ALL
+            .iter()
+            .map(|&k| {
+                let u = super::deployment::dummy_unit(ME, k, (0, 0));
+                let costs: Vec<i64> = (0..s.height).flat_map(|y| (0..s.width).map(move |x| (x, y))).map(|(x, y)| libaw::rules::step_cost(&s, &u, s.terrain_at(x, y)).map_or(-1, |c| c as i64)).collect();
+                (k.name(), json!({ "mp": libaw::rules::movement_range(&s, &u), "moveAndFire": !libaw::rules::is_indirect(k), "costs": costs }))
+            })
+            .collect::<std::collections::BTreeMap<_, _>>());
         let mut occupied: Vec<(u16, u16)> = s.buildings.keys().copied().filter(|&(x, y)| s.unit_at(x, y).is_some()).collect();
         occupied.sort_by_key(|p| (p.1, p.0));
         f["occupied"] = json!(occupied.iter().map(|p| json!([p.0, p.1])).collect::<Vec<_>>());

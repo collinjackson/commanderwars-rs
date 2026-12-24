@@ -244,7 +244,8 @@ pub struct MarginalPurchase {
 /// combat score adjusted, each through `_flipFactor`, for fielded copies
 /// (`UNIT_DIVERSITY_FACTOR ^ n`), copies bought this turn (`SAME_TURN_DUPLICATE_FACTOR ^ n`, not
 /// for a forced capper build), the projected coverage gap, the anti-air shortfall, indirect
-/// stacking and saturation, indirects past `INDIRECT_ROLE_FREE_COUNT`, and intrinsic mobility;
+/// stacking and saturation, indirects past `INDIRECT_ROLE_FREE_COUNT`, and deployment time (else intrinsic
+/// mobility);
 /// and its purchase utility.
 pub fn evaluate_marginal_purchase(t: &Tunables, candidate: &Candidate, plan: Option<&Plan>, projected: &ProjectedTurn, live_cost: f64) -> MarginalPurchase {
     let baseline = projected.baseline;
@@ -279,7 +280,8 @@ pub fn evaluate_marginal_purchase(t: &Tunables, candidate: &Candidate, plan: Opt
             adjusted = t.flip_factor(adjusted, pow(t.indirect_role_stack_factor, excess_indirects));
         }
     }
-    adjusted = t.flip_factor(adjusted, candidate.intrinsic_mobility_factor);
+    // Known deployment time replaces intrinsic mobility (TheMasterCreed's 29a2ba88).
+    adjusted = t.flip_factor(adjusted, super::deployment::deployment_factor(t, candidate));
     adjusted = clamp(finite_number(adjusted, 0.0), -PLANNER_VALUE_MAX, PLANNER_VALUE_MAX);
     MarginalPurchase { adjusted_combat_score: adjusted, purchase_utility: purchase_utility(t, adjusted, live_cost, candidate) }
 }
