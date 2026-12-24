@@ -7,10 +7,16 @@
 //!
 //! Modules: [`tunables`] (upstream's tunables file), [`types`] (snapshots, candidates, plans,
 //! contexts), [`combat`] (helpers, composition, enemy analysis, damage channels, coverage, unit
-//! classes, transport chances, the score and the weights). Upstream function names are kept in
+//! classes, transport chances, the score and the weights), [`plans`] (the random stream, factory
+//! build lists, plans, discovery, the roster, rejection, enrichment), [`snapshots`] (probes,
+//! damage profiles, unit snapshots, phantom threats), [`context`] (the planning context, islands,
+//! the ferry context, transport admission, capture targets). Upstream function names are kept in
 //! snake case and named in each doc comment.
 
 pub mod combat;
+pub mod context;
+pub mod plans;
+pub mod snapshots;
 pub mod tunables;
 pub mod types;
 
@@ -76,3 +82,5 @@ pub fn js_round(value: f64) -> f64 {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_b;

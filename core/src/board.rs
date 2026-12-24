@@ -388,6 +388,11 @@ impl IslandMaps {
         self.maps.push(Islands::new(s, mt));
         self.maps.last().unwrap()
     }
+
+    /// The islands for `mt` if they were built (`of`), without building them.
+    pub fn get(&self, mt: MoveType) -> Option<&Islands> {
+        self.maps.iter().find(|m| m.mt == mt)
+    }
 }
 
 impl Default for IslandMaps {
