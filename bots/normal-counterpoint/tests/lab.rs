@@ -1,5 +1,5 @@
-//! AWBW's Lab rule (this port's own addition; README, "AWBW's Lab rule"): on a map with no HQs,
-//! losing the last Lab loses the game. The repo's skirmish map, with each HQ turned into a Lab.
+//! AWBW's Lab rule (this port's own addition; README, "Defending the HQ and the last Lab"): on a map
+//! with no HQs, losing the last Lab loses the game. The skirmish map, with each HQ turned into a Lab.
 
 use commanderwars_core::board::last_lab;
 use commanderwars_normal_counterpoint::choose;

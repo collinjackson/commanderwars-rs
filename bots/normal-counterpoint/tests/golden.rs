@@ -1,8 +1,8 @@
-//! Counterpoint's picks on maps with HQs, recorded before the Lab rule was added (README, "AWBW's
-//! Lab rule"), must not change: self-play games on the repo's skirmish map (always) and on the
-//! pilot maps (when `PILOT_MAPS` names a folder holding `m<id>.json` start states, AWBW's
-//! format), each pick's index hashed per game. `GOLDEN_WRITE=1` rewrites
-//! `core/testdata/counterpoint_picks.json`.
+//! Counterpoint's picks, recorded so that a change to them is always deliberate: self-play games on the
+//! repo's skirmish map (always) and on the pilot maps (when `PILOT_MAPS` names a folder holding
+//! `m<id>.json` start states, AWBW's format), each pick's index hashed per game. Last recorded
+//! when the bots began to defend their HQ (README, "Defending the HQ and the last Lab").
+//! `GOLDEN_WRITE=1` rewrites `core/testdata/counterpoint_picks.json`.
 
 use commanderwars_normal_counterpoint::pick_index;
 use libaw::actions::{legal_actions, Action};

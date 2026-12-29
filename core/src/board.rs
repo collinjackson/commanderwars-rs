@@ -129,6 +129,15 @@ pub fn last_lab(s: &State, pid: PlayerId) -> Option<Pos> {
     lab
 }
 
+/// The buildings whose capture beats `pid`: every HQ they own, or with none, their last Lab.
+pub fn deciding_buildings(s: &State, pid: PlayerId) -> Vec<Pos> {
+    let hqs: Vec<Pos> = s.buildings.iter()
+        .filter(|(_, b)| b.owner == Some(pid) && tables().tile(b.terrain).building == Some(BuildingKind::HQ))
+        .map(|(&p, _)| p)
+        .collect();
+    if hqs.is_empty() { last_lab(s, pid).into_iter().collect() } else { hqs }
+}
+
 pub fn can_capture(kind: UnitType) -> bool {
     rules::is_foot(kind)
 }
