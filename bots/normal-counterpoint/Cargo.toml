@@ -19,4 +19,5 @@ postcard = { version = "1", default-features = false, features = ["alloc"] }
 arena-bot = { git = "https://github.com/collinjackson/libaw-arena", rev = "c783c679e9a09bd6b98c96c382a63f67726c3787" }
 
 [dev-dependencies]
+commanderwars-core = { path = "../../core" }
 serde_json = "1"

@@ -19,7 +19,7 @@ use commanderwars_core::ini::Weights;
 use commanderwars_core::production::Production;
 use libaw::actions::{unit_actions, Action, Pos, Then};
 use libaw::data::{tables, BuildingKind, Power};
-use libaw::rules::{can_carry, capacity, dist, is_foot};
+use libaw::rules::{can_carry, capacity, capture_amount, dist, is_foot, step_cost};
 use libaw::{PlayerId, State, Unit, UnitId};
 
 /// `CoreAI::MoveUnitData`.
@@ -73,9 +73,14 @@ pub struct NormalAi<'a> {
     legal: RefCell<BTreeMap<UnitId, Vec<Action>>>,
     /// The unit on each tile (cargo excluded), as `State::unit_at` finds it, built once.
     occupied: Vec<Option<UnitId>>,
+    /// The Lab whose loss would lose me the game (AWBW's Lab rule; `board::last_lab`).
+    my_last_lab: Option<Pos>,
 }
 
 const INF: i32 = i32::MAX;
+
+/// How many turns ahead an enemy soldier is seen coming for my last Lab (this port's own).
+const LAB_THREAT_TURNS: i32 = 2;
 
 impl<'a> NormalAi<'a> {
     pub fn new(s: &'a State) -> NormalAi<'a> {
@@ -103,6 +108,7 @@ impl<'a> NormalAi<'a> {
             influence,
             used_transport: false,
             legal: RefCell::new(BTreeMap::new()),
+            my_last_lab: last_lab(s, me),
             occupied: {
                 let mut v = alloc::vec![None; s.width as usize * s.height as usize];
                 for u in on_map(s) {
@@ -374,7 +380,8 @@ impl<'a> NormalAi<'a> {
             }
         }
         if let Some(b) = b {
-            if b.owner == Some(self.me) && tables().tile(b.terrain).building == Some(BuildingKind::HQ) && is_foot(enemy.kind) {
+            let hq = tables().tile(b.terrain).building == Some(BuildingKind::HQ) || self.my_last_lab == Some((enemy.x, enemy.y));
+            if b.owner == Some(self.me) && hq && is_foot(enemy.kind) {
                 ret *= self.w.anti_capture_hq_bonus;
             }
         }
@@ -802,7 +809,7 @@ impl<'a> NormalAi<'a> {
         let s = self.s;
         let kind = building_kind(s, p);
         let mut prio = i32::MIN;
-        if kind == Some(BuildingKind::HQ) {
+        if kind == Some(BuildingKind::HQ) || self.enemy_last_lab(p) {
             prio = i32::MAX;
         } else if is_production(kind) {
             prio = self.construction_list_len(p);
@@ -816,6 +823,127 @@ impl<'a> NormalAi<'a> {
             }
         }
         prio
+    }
+
+    // ---- AWBW's Lab rule (this port's own; nothing here is upstream's) ----------------------
+
+    /// Is the building at `p` an enemy's last Lab, whose capture beats them?
+    fn enemy_last_lab(&self, p: Pos) -> bool {
+        let s = self.s;
+        s.buildings.get(&p).and_then(|b| b.owner).is_some_and(|o| !s.allied(o, self.me) && last_lab(s, o) == Some(p))
+    }
+
+    /// Defends my last Lab, before anything else a unit might do. Upstream's steps never look
+    /// ahead at a capture: captures and trades come first, and an enemy on its way isn't seen.
+    /// - A capture that takes an enemy's last Lab this turn comes first.
+    /// - An enemy soldier standing on my Lab is attacked by every unit that can, until it is gone.
+    /// - While an enemy soldier is within `LAB_THREAT_TURNS` turns of it, a unit of mine stands
+    ///   on it (nobody can capture under a unit), or walks toward it if none can get there yet.
+    fn guard_last_lab(&self) -> Option<Action> {
+        let s = self.s;
+        let lab = self.my_last_lab?;
+        for d in &self.own {
+            let u = self.unit(d.id);
+            if u.moved || !can_capture(u.kind) {
+                continue;
+            }
+            for (&p, b) in s.buildings.iter().filter(|(&p, _)| self.enemy_last_lab(p)) {
+                if capture_amount(s, u, u.hp.display_hi()) >= b.capture {
+                    if let Some(a) = self.act(d.id, p, Then::Capture) {
+                        return Some(a);
+                    }
+                }
+            }
+        }
+        match self.occupant(lab) {
+            Some(e) if s.allied(e.owner, self.me) => {
+                if e.owner != self.me || e.moved || !self.lab_threatened(lab) {
+                    return None;
+                }
+                self.stand_on_lab(self.own.iter().find(|d| d.id == e.id)?, lab)
+            }
+            Some(e) => if can_capture(e.kind) { self.attack_lab_occupant(e) } else { None },
+            None => {
+                if !self.lab_threatened(lab) {
+                    return None;
+                }
+                // Whoever can be there this turn: not a unit in the middle of a capture, then a
+                // healthy one, then the cheapest.
+                let key = |d: &&UnitData| {
+                    let u = self.unit(d.id);
+                    (self.capture_points(u) > 0, hp_rounded(u) < 7, unit_costs(s, u) as i32)
+                };
+                let here = |d: &&UnitData| !self.unit(d.id).moved && self.can(d.id, lab, Then::Wait);
+                if let Some(d) = self.own.iter().filter(here).min_by_key(key) {
+                    return self.stand_on_lab(d, lab);
+                }
+                // Else the soonest there of the units that can walk to it; one unit is enough, so
+                // nobody else sets out if that one has already moved this turn.
+                let (_, d) = self.own.iter().filter(|d| d.mp > 0)
+                    .filter_map(|d| {
+                        let u = self.unit(d.id);
+                        let c = Pfs::explore(s, u, d.mp * LAB_THREAT_TURNS, Collision::Off).cost(s, lab)?;
+                        Some(((c + d.mp - 1) / d.mp, d))
+                    })
+                    .min_by_key(|(turns, d)| (*turns, !self.unit(d.id).moved, key(d)))?;
+                if self.unit(d.id).moved {
+                    return None;
+                }
+                self.move_unit(d, &[(lab, 1.0)], &[], true)
+            }
+        }
+    }
+
+    /// Can an enemy soldier reach `lab` within `LAB_THREAT_TURNS` turns, units aside?
+    fn lab_threatened(&self, lab: Pos) -> bool {
+        let s = self.s;
+        self.enemy_units_all().into_iter().filter(|e| can_capture(e.kind)).any(|e| {
+            let budget = movement_points(s, e) * LAB_THREAT_TURNS;
+            dist((e.x, e.y), lab) as i32 <= budget
+                && Pfs::explore_with(s, e, budget, |s, _, to| step_cost(s, e, s.terrain_at(to.0, to.1)).map(|c| c as i32)).has(s, lab)
+        })
+    }
+
+    /// Ends a unit's move on my last Lab, firing from there if the shot is worth it.
+    fn stand_on_lab(&self, d: &UnitData, lab: Pos) -> Option<Action> {
+        let u = self.unit(d.id);
+        if can_move_and_fire(u) || (u.x, u.y) == lab {
+            let mut best = Vec::new();
+            self.best_attacks_from_field(u, lab, &mut best);
+            if let Some(&(target, _, z)) = best.first() {
+                if z >= -co_unit_value(self.s, u) * self.w.min_suicide_damage {
+                    if let Some(a) = self.act(d.id, lab, Then::Attack { target }) {
+                        return Some(a);
+                    }
+                }
+            }
+        }
+        self.act(d.id, lab, Then::Wait)
+    }
+
+    /// The best attack on the enemy soldier on my last Lab: one that kills it, else indirects
+    /// (they leave the tiles beside it free), else the most damage; then the cheapest attacker.
+    fn attack_lab_occupant(&self, e: &Unit) -> Option<Action> {
+        let mut best: Option<((bool, bool, i32, i32), Action)> = None;
+        for d in &self.own {
+            let u = self.unit(d.id);
+            if u.moved || !has_weapons(u) {
+                continue;
+            }
+            for dd in self.attack_targets(d, d.mp + 1) {
+                if dd.target != (e.x, e.y) || dd.hp_damage <= 0.0 {
+                    continue;
+                }
+                let kills = dd.hp_damage >= hp(e);
+                let key = (kills, d.min_r > 1, (dd.hp_damage * 10.0) as i32, -(unit_costs(self.s, u) as i32));
+                if best.as_ref().is_none_or(|(k, _)| key > *k) {
+                    if let Some(a) = self.act(d.id, dd.from, Then::Attack { target: dd.target }) {
+                        best = Some((key, a));
+                    }
+                }
+            }
+        }
+        best.map(|(_, a)| a)
     }
 
     /// `NormalAi::captureBuildings` (`CaptureBuildingSelector::getNextCaptureBuilding`).
@@ -1495,6 +1623,9 @@ impl<'a> NormalAi<'a> {
     /// The next action (`NormalAi::process`).
     pub fn choose(mut self) -> Action {
         if let Some(a) = self.use_co_power(TurnMode::StartOfDay) {
+            return a;
+        }
+        if let Some(a) = self.guard_last_lab() {
             return a;
         }
         if let Some(a) = self.first_steps().or_else(|| self.load_units()).or_else(|| self.move_transporters()) {

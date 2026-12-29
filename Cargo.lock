@@ -41,6 +41,7 @@ name = "commanderwars-normal-counterpoint"
 version = "0.1.0"
 dependencies = [
  "arena-bot",
+ "commanderwars-core",
  "commanderwars-normal",
  "libaw",
  "postcard",

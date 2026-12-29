@@ -168,8 +168,27 @@ branch's values:
   build scan sees factories nearest an enemy first, as the standard production system does.
 - **Fog.** Counterpoint reads what the view shows, enemy units and funds included.
 
+## AWBW's Lab rule
+
+**This is commanderwars-rs's own addition, not Robosturm's or TheMasterCreed's work.** On AWBW, a
+player with no HQ loses the game with their last Lab. Commander Wars has no such rule: there a Lab
+is one more building, so the AIs neither defended their last Lab nor went for the enemy's. Both
+ports here now do (`last_lab` in `core/src/board.rs`, `guard_last_lab` in
+`bots/normal/src/normal.rs`), while their only Lab decides the game for them:
+
+- upstream's extra weight for an enemy on its HQ (`AntiCaptureHqBonus`) and its first pick of an
+  enemy HQ to capture count for a last Lab too;
+- those weights alone change little, for an HQ or a Lab, because the Normal AI captures before it
+  attacks and doesn't see a capture coming. So before the Normal AI's own steps, a new step takes
+  the enemy's last Lab if that wins this turn; else attacks an enemy soldier standing on the bot's
+  last Lab; else, while an enemy soldier is within two turns of it, keeps a unit on it, or sends one.
+
+Where a player has an HQ, or two Labs, their play is unchanged: `counterpoint_picks.json` and
+`normal_picks.json` in `core/testdata/` hold picks recorded before the change.
+
 ## Results
 
+Measured before the Lab rule was added, on maps with HQs, where it changes nothing.
 Commander Wars Normal (standard production), measured 2026-12-24 in libaw-arena's referee, 30 days,
 no fog, on five two-player AWBW maps, each pair playing once from each seat (50 games for each bot):
 
@@ -214,6 +233,6 @@ The AI logic in `bots/` and `core/` is adapted from Commander Wars at commit
 copyright Robosturm and the Commander Wars contributors, with fixes by TheMasterCreed (fork branch
 `feature/coordinated-ai-clean`). The Counterpoint production planner (`core/src/counterpoint/`) is
 adapted from Commander Wars' Counterpoint production planner by TheMasterCreed. `core/data/normal.ini`
-and `core/data/counterpoint.ini` are upstream's files, unchanged. The rest is
+and `core/data/counterpoint.ini` are upstream's files, unchanged. The rest, AWBW's Lab rule included, is
 copyright 2026 the commanderwars-rs contributors. Nothing from Commander Wars' art, sound, maps or
 other non-code assets is used.

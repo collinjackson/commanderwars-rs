@@ -1,0 +1,32 @@
+{
+  "m36927": {
+    "days": 15,
+    "hash": "e60b999766eb15f5",
+    "picks": 586
+  },
+  "m56354": {
+    "days": 15,
+    "hash": "32683ac2c9c8e4da",
+    "picks": 642
+  },
+  "m61748": {
+    "days": 15,
+    "hash": "0398acd114880cf2",
+    "picks": 527
+  },
+  "m77060": {
+    "days": 15,
+    "hash": "475bbbdf9d5da81d",
+    "picks": 577
+  },
+  "m80184": {
+    "days": 15,
+    "hash": "42b81ebd099ee67d",
+    "picks": 557
+  },
+  "skirmish": {
+    "days": 30,
+    "hash": "3ada771d3580937c",
+    "picks": 272
+  }
+}

@@ -10,7 +10,7 @@ use libaw::co;
 use libaw::data::{tables, BuildingKind, MoveType, UnitType};
 use libaw::rules::{self, base_damage_now, dist, is_indirect, step_cost};
 use libaw::actions::Pos;
-use libaw::{Hp, State, Unit};
+use libaw::{Hp, PlayerId, State, Unit};
 
 pub const NEIGHBOURS: [(i32, i32); 4] = [(1, 0), (-1, 0), (0, 1), (0, -1)];
 
@@ -111,6 +111,22 @@ pub fn is_production(kind: Option<BuildingKind>) -> bool {
 /// `Building::isCaptureOrMissileBuilding` without silos (this port fires no silos).
 pub fn is_capturable(kind: Option<BuildingKind>) -> bool {
     !matches!(kind, None | Some(BuildingKind::PipeSeam) | Some(BuildingKind::Missile))
+}
+
+/// AWBW's Lab rule, which Commander Wars doesn't have (this port's own addition, not upstream's):
+/// with no HQ, a player who loses their last Lab loses the game. The Lab that decides it for
+/// `pid`, if there is one: never on a map where they have an HQ, nor while they own two Labs.
+pub fn last_lab(s: &State, pid: PlayerId) -> Option<Pos> {
+    let mut lab = None;
+    for (&p, b) in s.buildings.iter().filter(|(_, b)| b.owner == Some(pid)) {
+        match tables().tile(b.terrain).building {
+            Some(BuildingKind::HQ) => return None,
+            Some(BuildingKind::Lab) if lab.is_some() => return None,
+            Some(BuildingKind::Lab) => lab = Some(p),
+            _ => {}
+        }
+    }
+    lab
 }
 
 pub fn can_capture(kind: UnitType) -> bool {
