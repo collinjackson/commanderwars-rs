@@ -220,8 +220,10 @@ pilot maps (AWBW start states `m<id>.json`, not in this repo), and a golden of t
 checked against upstream's JavaScript run in node: `core/testdata/counterpoint_*.json` hold node's
 answers on the same positions. CI (`.github/workflows/test.yml`) also
 plays each module against libaw-arena's example bots in the referee and verifies every game.
-Releases: push a tag `vN`. The release attaches every bot's module, and its notes carry each module's
-`bots.json` entry.
+Releases: push a tag `vN`. CI runs the tests and builds every module twice, and releases them only if both
+builds are the same bytes. The release has the modules, their sha256s and the license, and its notes link
+the exact source and carry each module's `bots.json` entry. To try it without releasing, run the release
+workflow by hand from the Actions tab: it leaves the same files as an artifact.
 
 ## License
 

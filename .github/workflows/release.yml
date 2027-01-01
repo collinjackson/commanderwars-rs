@@ -1,34 +1,156 @@
-# On a tag (git tag v1 && git push origin v1): build every bot, attach each module to a release,
-# and put each module's bots.json entry in the release notes, ready to paste into a pull request
-# to https://github.com/collinjackson/libaw-arena.
+# On a tag (git tag v5 && git push origin v5): test the bots, build every module twice on separate machines, and if both
+# builds are the same bytes, release the modules with their sha256s, their exact source and their entries for the
+# bots.json of https://github.com/collinjackson/libaw-arena. A release that exists is never changed.
+# On a pull request or by hand (Actions, release, Run workflow): all of that except the release, which is left as the
+# run's "release" artifact. The run's summary says whether the modules are the latest release's.
 name: release
 on:
   push:
     tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
 permissions:
-  contents: write
+  contents: read
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+defaults:
+  run:
+    shell: bash
 jobs:
-  release:
+  test:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install # the one in rust-toolchain.toml
+      - run: cargo test --release --locked
+
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      matrix:
+        copy: [first, second]
+    defaults:
+      run:
+        working-directory: ${{ matrix.copy }} # a folder of its own, so a path left in a module shows as a difference
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+          path: ${{ matrix.copy }}
       - run: rustup toolchain install
       - run: ./build.sh
-      - name: Release with the modules and their entries
+      - name: Name the modules as they are released
+        run: |
+          mkdir "$RUNNER_TEMP/modules"
+          for f in target/wasm32-unknown-unknown/release/*.wasm; do
+            cp "$f" "$RUNNER_TEMP/modules/$(basename "$f" .wasm | tr 'A-Z_' 'a-z-').wasm"
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: modules-${{ matrix.copy }}
+          path: ${{ runner.temp }}/modules/*.wasm
+          if-no-files-found: error
+
+  pack:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      sums: ${{ steps.pack.outputs.sums }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+          path: src
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: modules-*
+      - name: Both builds are the same bytes
+        run: |
+          (cd modules-first && sha256sum -- *.wasm) | tee first.txt
+          (cd modules-second && sha256sum -- *.wasm) | tee second.txt
+          diff first.txt second.txt || { echo "::error::two builds of the same commit differ"; exit 1; }
+      - name: Pack the release
+        id: pack
+        env:
+          TAG: ${{ github.ref_type == 'tag' && github.ref_name || 'NOT-RELEASED' }}
+        run: |
+          REPO="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+          COMMIT=$(git -C src rev-parse HEAD)
+          mkdir release
+          cp modules-first/*.wasm release/
+          cp src/LICENSE release/
+          if [ -f src/COPYING ]; then cp src/COPYING release/; fi
+          cp first.txt release/SHA256SUMS
+          {
+            echo "**Source:** these modules are built from commit [\`$COMMIT\`]($REPO/tree/$COMMIT)"
+            echo "([download]($REPO/archive/$COMMIT.tar.gz)) by its \`build.sh\`, with the Rust version in"
+            echo "\`rust-toolchain.toml\` and the dependencies in \`Cargo.lock\`. From git, those are:"
+            echo
+            sed -n 's/^source = "git+\(https:[^?#]*\)[^#]*#\([0-9a-f]*\)"$/- \1\/tree\/\2/p' src/Cargo.lock | sort -u
+            echo
+            echo "The license is in \`LICENSE\`$(if [ -f src/COPYING ]; then echo " and \`COPYING\`"; fi)."
+            echo
+            echo "**SHA-256** (also in \`SHA256SUMS\`):"
+            echo
+            echo '```'; cat first.txt; echo '```'
+            echo
+            echo "Entries for bots.json:"
+            echo
+            echo '```json'
+            while read -r SHA FILE; do
+              jq -n --arg n "${FILE%.wasm}" --arg r "$REPO" --arg c "$COMMIT" --arg w "$REPO/releases/download/$TAG/$FILE" --arg s "$SHA" \
+                '{name: $n, repo: $r, commit: $c, wasm: $w, sha256: $s}'
+            done < first.txt
+            echo '```'
+          } > notes.md
+          { echo "sums<<END_OF_SUMS"; cat first.txt; echo "END_OF_SUMS"; } >> "$GITHUB_OUTPUT"
+          cat notes.md >> "$GITHUB_STEP_SUMMARY"
+      - name: Compare with the latest release
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.ref_name }}
         run: |
-          { echo "Entries for bots.json:"; echo; echo '```json'; } > notes.md
-          FILES=""
-          for f in target/wasm32-unknown-unknown/release/*.wasm; do
-            NAME=$(basename "$f" .wasm | tr 'A-Z_' 'a-z-')
-            cp "$f" "$NAME.wasm"
-            SHA=$(sha256sum "$NAME.wasm" | cut -d' ' -f1)
-            URL="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/$TAG/$NAME.wasm"
-            jq -n --arg n "$NAME" --arg r "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" --arg c "$GITHUB_SHA" --arg w "$URL" --arg s "$SHA" \
-              '{name: $n, repo: $r, commit: $c, wasm: $w, sha256: $s}' >> notes.md
-            FILES="$FILES $NAME.wasm"
-          done
-          echo '```' >> notes.md
-          gh release create "$TAG" $FILES --notes-file notes.md
+          gh api "repos/$GITHUB_REPOSITORY/releases?per_page=1" \
+            --jq '.[] | .tag_name as $t | .assets[] | select(.name | endswith(".wasm")) | [.name, .digest, $t] | @tsv' > latest.tsv
+          {
+            echo; echo "**Against the latest release:**"; echo
+            while read -r SHA FILE; do
+              awk -F'\t' -v f="$FILE" -v s="sha256:$SHA" '
+                $1 == f { seen = 1; print "- " f ": " ($2 == s ? "the same bytes as " $3 : "differs from " $3 " (" $2 ")") }
+                END { if (!seen) print "- " f ": not in it" }' latest.tsv
+            done < first.txt
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release
+          path: |
+            release/
+            notes.md
+          if-no-files-found: error
+
+  release:
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: [test, pack]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release
+      - name: Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+          SUMS: ${{ needs.pack.outputs.sums }}
+        run: |
+          (cd release && echo "$SUMS" | sha256sum -c -) # the files the pack job compared, whatever happened to the artifact
+          # Fails if the tag already has a release, so a released module is never replaced.
+          gh release create "$TAG" release/* --verify-tag --title "$TAG" --notes-file notes.md
